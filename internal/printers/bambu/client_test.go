@@ -3707,3 +3707,144 @@ func TestHandleReport_ClearsStaleOnLiveReport(t *testing.T) {
 		t.Error("LastUpdate = 0; want the report timestamp stamped on the status")
 	}
 }
+
+// ---------------------------------------------------------------------------
+// HMSExplicitClear — the per-report "the printer itself said hms: []" signal
+// ---------------------------------------------------------------------------
+
+// drainStatusCh returns everything currently buffered on a status channel.
+// setStatus sends non-blocking, so a test that pushes reports in sequence and
+// then reads gets every status the forwarder would have seen.
+func drainStatusCh(ch chan printers.PrinterStatus) []printers.PrinterStatus {
+	var out []printers.PrinterStatus
+	for {
+		select {
+		case s, ok := <-ch:
+			if !ok {
+				return out
+			}
+			out = append(out, s)
+		default:
+			return out
+		}
+	}
+}
+
+// TestHandleReport_HMS_ExplicitClearFlagsTheReport is the positive half of the
+// signal the server needs to tell a printer-asserted clear apart from one the
+// dashboard inferred. `"hms": []` is the only thing in the Bambu protocol that
+// means "nothing to report" (docs/printer-protocol-reference.md §6), and the
+// server only resets HMS dismissals when it sees it.
+func TestHandleReport_HMS_ExplicitClearFlagsTheReport(t *testing.T) {
+	c := newTestPrinterClient(nil)
+	c.StatusCh = make(chan printers.PrinterStatus, 16)
+
+	c.handleReport(nil, newMockMessage([]byte(`{
+		"print": {
+			"gcode_state": "RUNNING",
+			"print_error": 0,
+			"hms": [{"attr": 83886080, "code": 65536}]
+		}
+	}`)))
+	for _, s := range drainStatusCh(c.StatusCh) {
+		if s.HMSExplicitClear {
+			t.Error("a report carrying an HMS entry must not be flagged as an explicit clear")
+		}
+	}
+
+	c.handleReport(nil, newMockMessage([]byte(`{
+		"print": {
+			"gcode_state": "RUNNING",
+			"print_error": 0,
+			"mc_percent": 50,
+			"hms": []
+		}
+	}`)))
+	pushed := drainStatusCh(c.StatusCh)
+	if len(pushed) == 0 {
+		t.Fatal("no status pushed for the clearing report")
+	}
+	last := pushed[len(pushed)-1]
+	if !last.HMSExplicitClear {
+		t.Error("HMSExplicitClear = false; want true for a report that sent \"hms\": []")
+	}
+	if len(last.HMSErrors) != 0 {
+		t.Errorf("HMSErrors = %+v; want cleared", last.HMSErrors)
+	}
+}
+
+// TestHandleReport_HMS_DecayDoesNotFlagAnExplicitClear is the negative half,
+// and the one that was actually breaking dismissal: the staleness decay empties
+// HMSErrors/HMSWarnings after two healthy reports that omit the `hms` key, but
+// the printer never said anything. Treating that inference as a clear is what
+// released the dismissal and let the notice come straight back.
+func TestHandleReport_HMS_DecayDoesNotFlagAnExplicitClear(t *testing.T) {
+	c := newTestPrinterClient(nil)
+	c.StatusCh = make(chan printers.PrinterStatus, 16)
+
+	c.handleReport(nil, newMockMessage([]byte(`{
+		"print": {
+			"gcode_state": "RUNNING",
+			"print_error": 0,
+			"hms": [{"attr": 83886080, "code": 65536}]
+		}
+	}`)))
+	drainStatusCh(c.StatusCh)
+
+	healthyNoHMS := []byte(`{
+		"print": {
+			"gcode_state": "RUNNING",
+			"print_error": 0,
+			"mc_percent": 55
+		}
+	}`)
+	c.handleReport(nil, newMockMessage(healthyNoHMS))
+	c.handleReport(nil, newMockMessage(healthyNoHMS))
+
+	pushed := drainStatusCh(c.StatusCh)
+	if len(pushed) < 2 {
+		t.Fatalf("expected 2 pushed statuses, got %d", len(pushed))
+	}
+	decayed := pushed[len(pushed)-1]
+	if len(decayed.HMSErrors) != 0 {
+		t.Fatalf("HMSErrors = %+v; want the decay to have cleared them (fixture for the assertion below)", decayed.HMSErrors)
+	}
+	for i, s := range pushed {
+		if s.HMSExplicitClear {
+			t.Errorf("pushed status %d: HMSExplicitClear = true; want false — decay is an "+
+				"inference from silence, not a printer-asserted clear", i)
+		}
+	}
+}
+
+// TestHandleReport_HMS_ExplicitClearIsNotSticky proves the flag describes one
+// report and not the printer's history. A latched true would reset dismissals
+// on every subsequent status, which is the same bug wearing a different hat.
+func TestHandleReport_HMS_ExplicitClearIsNotSticky(t *testing.T) {
+	c := newTestPrinterClient(nil)
+	c.StatusCh = make(chan printers.PrinterStatus, 16)
+
+	c.handleReport(nil, newMockMessage([]byte(`{"print": {"gcode_state": "RUNNING", "hms": []}}`)))
+	pushed := drainStatusCh(c.StatusCh)
+	if len(pushed) == 0 || !pushed[len(pushed)-1].HMSExplicitClear {
+		t.Fatal("setup: expected the \"hms\": [] report to push a flagged status")
+	}
+
+	// A plain report afterwards, with no `hms` key at all, must not inherit it.
+	c.handleReport(nil, newMockMessage([]byte(`{"print": {"gcode_state": "RUNNING", "mc_percent": 20}}`)))
+	pushed = drainStatusCh(c.StatusCh)
+	if len(pushed) == 0 {
+		t.Fatal("no status pushed for the follow-up report")
+	}
+	if pushed[len(pushed)-1].HMSExplicitClear {
+		t.Error("HMSExplicitClear leaked into a later report; it is a per-report signal")
+	}
+
+	// And the cached status must not carry it either: every non-report publisher
+	// (markTransportLost, SetModel, an auth verdict) builds from Status(), so a
+	// true left in the cache would be re-broadcast as a fresh clear long after
+	// the printer said it.
+	if c.Status().HMSExplicitClear {
+		t.Error("cached status retained HMSExplicitClear; only the pushed status should carry it")
+	}
+}
