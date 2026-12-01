@@ -1,0 +1,97 @@
+package printers
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+// TestPrinterStatusAlwaysSerializesHMSFields locks in the serialization
+// contract behind the "dismissed notice comes straight back" bug.
+//
+// The browser merges every WebSocket push over its cached copy of a printer and
+// only lets a field that is actually present override (mergeWithCache() in
+// internal/server/onboarding.go), and it skips null the same way. So while
+// hms_errors/hms_warnings carried `omitempty`, "there is nothing to show" was
+// invisible on the wire: the key was absent, the cached array survived, and the
+// next updateCard() re-rendered rows the server had already removed — no
+// printer action required. Both keys must therefore always be emitted.
+//
+// The empty-but-present case is what the server actually sends: its
+// filterDismissedHMS normalizes both slices to empty (never nil) before
+// marshaling. The nil case is asserted too, because it is what a driver's
+// cached status looks like before any report arrives — the keys must still be
+// there, which is the part omitempty used to break.
+func TestPrinterStatusAlwaysSerializesHMSFields(t *testing.T) {
+	t.Run("empty slices serialize as empty arrays", func(t *testing.T) {
+		data, err := json.Marshal(PrinterStatus{
+			ID:               "h2s-1",
+			HMSErrors:        []HMSEntry{},
+			HMSWarnings:      []HMSEntry{},
+			HMSExplicitClear: true,
+		})
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		body := string(data)
+		for _, want := range []string{`"hms_errors":[]`, `"hms_warnings":[]`} {
+			if !strings.Contains(body, want) {
+				t.Errorf("marshaled status missing %s; got %s", want, body)
+			}
+		}
+	})
+
+	t.Run("nil slices still emit both keys", func(t *testing.T) {
+		data, err := json.Marshal(PrinterStatus{ID: "h2s-1"})
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(data, &fields); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		for _, key := range []string{"hms_errors", "hms_warnings"} {
+			if _, ok := fields[key]; !ok {
+				t.Errorf("%s absent from %s; both keys must always be present so the "+
+					"browser merge overwrites the cached array", key, data)
+			}
+		}
+	})
+
+	t.Run("populated entries survive a round trip", func(t *testing.T) {
+		data, err := json.Marshal(PrinterStatus{
+			ID: "h2s-1",
+			HMSWarnings: []HMSEntry{
+				{Code: "HMS_0300-2E00-0003-0001", Module: "mc", Severity: "common"},
+			},
+		})
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		var back PrinterStatus
+		if err := json.Unmarshal(data, &back); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if len(back.HMSWarnings) != 1 || back.HMSWarnings[0].Code != "HMS_0300-2E00-0003-0001" {
+			t.Errorf("HMSWarnings = %+v; want the motor-noise entry back", back.HMSWarnings)
+		}
+		if len(back.HMSErrors) != 0 {
+			t.Errorf("HMSErrors = %+v; want empty", back.HMSErrors)
+		}
+	})
+}
+
+// TestPrinterStatusHMSExplicitClearNotSerialized proves the driver's per-report
+// clear signal stays off the wire. It describes which MQTT report produced the
+// status — a fact about the dashboard's transport, not about the printer — and
+// the browser has no use for it.
+func TestPrinterStatusHMSExplicitClearNotSerialized(t *testing.T) {
+	data, err := json.Marshal(PrinterStatus{ID: "h2s-1", HMSExplicitClear: true})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if strings.Contains(string(data), "HMSExplicitClear") ||
+		strings.Contains(string(data), "explicit") {
+		t.Errorf("HMSExplicitClear leaked into JSON: %s", data)
+	}
+}

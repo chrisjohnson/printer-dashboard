@@ -2654,8 +2654,16 @@ func TestHandleListPrinters_FiltersDismissedHMS(t *testing.T) {
 		t.Errorf("expected remaining error code 'err-active', got %v", code)
 	}
 
-	if hmsWarnings, ok := prt["hms_warnings"]; ok {
-		t.Errorf("expected hms_warnings to be filtered out entirely (omitempty), got %v", hmsWarnings)
+	if hmsWarnings, ok := prt["hms_warnings"]; !ok {
+		t.Error("expected hms_warnings to be present and empty; both hms keys are always " +
+			"serialized so the browser merge cannot resurrect a filtered row")
+	} else if arr, ok := hmsWarnings.([]any); !ok || len(arr) != 0 {
+		t.Errorf("expected hms_warnings filtered out to an empty array, got %v", hmsWarnings)
+	}
+
+	// hms_errors keeps the one undismissed entry.
+	if _, ok := prt["hms_errors"]; !ok {
+		t.Error("hms_errors absent; expected it always serialized")
 	}
 }
 
@@ -2683,8 +2691,20 @@ func TestHandleGetPrinter_FiltersDismissedHMS(t *testing.T) {
 	var body map[string]any
 	decodeBody(t, resp, &body)
 
-	if hmsErrors, ok := body["hms_errors"]; ok {
-		t.Errorf("expected hms_errors to be filtered out entirely (omitempty), got %v", hmsErrors)
+	hmsErrors, ok := body["hms_errors"]
+	if !ok {
+		t.Error("hms_errors absent; both hms keys are always serialized so the browser " +
+			"merge cannot resurrect the dismissed row from its cache")
+	} else if arr, ok := hmsErrors.([]any); !ok || len(arr) != 0 {
+		t.Errorf("expected hms_errors filtered out to an empty array, got %v", hmsErrors)
+	}
+
+	// The other key must be present too, and empty — a WS push that omits it is
+	// indistinguishable, on the client, from a push that has nothing new to say.
+	if hmsWarnings, ok := body["hms_warnings"]; !ok {
+		t.Error("hms_warnings absent; expected it always serialized")
+	} else if arr, ok := hmsWarnings.([]any); !ok || len(arr) != 0 {
+		t.Errorf("expected hms_warnings to be an empty array, got %v", hmsWarnings)
 	}
 }
 

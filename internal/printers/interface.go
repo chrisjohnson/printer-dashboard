@@ -157,10 +157,35 @@ type PrinterStatus struct {
 	// fatal/serious severity. These independently trip State="error" — see
 	// bambu/client.go's handleReport, which folds these into ErrorMsg when
 	// nothing else produced an error message.
-	HMSErrors []HMSEntry `json:"hms_errors,omitempty"`
+	//
+	// No omitempty, unlike the two above it: the browser merges each WebSocket
+	// push over the last cached status and only lets a field that is actually
+	// present override (see mergeWithCache() in server/onboarding.go), and
+	// mergeWithCache() also skips null. So an omitted or null hms_errors —
+	// which is what "nothing left to show" used to serialize to, both when the
+	// printer cleared a fault and when the user dismissed the last row — left
+	// the previous array in the browser cache, and the next push re-rendered
+	// rows the server had already said were gone. That is the resurrection bug
+	// behind "I dismissed it and it came straight back": it needed no printer
+	// action at all, only the next update. Both keys are therefore always
+	// emitted, as an empty array when there is nothing to show.
+	HMSErrors []HMSEntry `json:"hms_errors"`
 	// HMSWarnings holds decoded Bambu HMS events of common/info/unknown
 	// severity — non-blocking, surfaced in the UI but does not affect State.
-	HMSWarnings []HMSEntry `json:"hms_warnings,omitempty"`
+	// Always serialized, for the same reason as HMSErrors.
+	HMSWarnings []HMSEntry `json:"hms_warnings"`
+	// HMSExplicitClear is a per-report signal, not latched state: the driver
+	// sets it true on the status produced by a report in which the firmware
+	// sent an explicit `"hms": []` — the printer's own statement that it has
+	// nothing to report. It exists so the server can tell a printer-asserted
+	// clear apart from one the dashboard merely inferred (the staleness decay
+	// in bambu/client.go, or a delta report that omitted the key), which
+	// matters because dismissal reconciliation must only reset on the former.
+	//
+	// Not serialized: it describes the MQTT report that produced this status,
+	// which is a fact about the driver's transport, not about the printer, and
+	// the browser has no use for it.
+	HMSExplicitClear bool `json:"-"`
 	// LightOn reports the chamber light state when known. nil means unknown
 	// (not yet reported), true = on, false = off.
 	LightOn *bool `json:"light_on,omitempty"`

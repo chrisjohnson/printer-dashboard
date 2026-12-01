@@ -477,21 +477,18 @@ func (s *Server) filterDismissedHMS(printerID string, status printers.PrinterSta
 }
 
 // filterDismissedHMSEntries removes any entry whose Code is dismissed for
-// printerID. Returns nil if entries is empty/nil or everything was filtered
-// out, matching the omitempty JSON behavior of the original slices.
+// printerID. Always returns a non-nil slice: an empty one when nothing is
+// left. That is not cosmetic — hms_errors/hms_warnings are serialized without
+// omitempty, and a nil slice marshals to `null`, which mergeWithCache() skips
+// exactly as it skips an absent key. Returning nil here would reintroduce the
+// resurrection bug the struct tags just fixed.
 func (s *Server) filterDismissedHMSEntries(printerID string, entries []printers.HMSEntry) []printers.HMSEntry {
-	if len(entries) == 0 {
-		return nil
-	}
 	filtered := make([]printers.HMSEntry, 0, len(entries))
 	for _, e := range entries {
 		if s.hmsDismissTracker.IsDismissed(printerID, e.Code) {
 			continue
 		}
 		filtered = append(filtered, e)
-	}
-	if len(filtered) == 0 {
-		return nil
 	}
 	return filtered
 }
