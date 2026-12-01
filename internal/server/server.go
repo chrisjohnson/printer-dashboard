@@ -449,19 +449,37 @@ func (s *Server) clearSkippedOnPrintEnd(printerID, state string) {
 	}
 }
 
-// reconcileHMSDismissals clears printerID's dismissed-HMS-code history for
-// any code no longer present in status's HMSErrors/HMSWarnings. Without
-// this, dismissing a code would suppress it forever — including a later,
-// unrelated occurrence of the same code after it cleared and re-fired.
+// reconcileHMSDismissals resets printerID's dismissed-HMS-code history, and
+// only when the printer itself asserted the clear.
+//
+// The rule: a dismissal sticks for as long as the printer keeps reporting the
+// code, across a report that omits `hms` (delta/heartbeat reports do this
+// constantly), across the driver's staleness decay, and across the printer
+// re-asserting the same code after a gap. It resets only on an explicit
+// `"hms": []` — the one thing in the Bambu protocol that is the printer saying
+// "I have nothing to report" (see docs/printer-protocol-reference.md §6).
+//
+// That distinction is the whole point. Reconciling against every status, as
+// this used to, treated a dashboard *inference* as a printer clear: the decay
+// empties HMSErrors/HMSWarnings after two healthy reports that happened to
+// omit `hms`, Reconcile then saw an empty active set and dropped the
+// dismissals, and the very next pushall re-asserted the codes the user had
+// just dismissed. On a printer that latches a maintenance notice (the H2S's
+// motor-noise and lubrication codes) that made dismissal effectively
+// impossible — the notice returned within seconds, with no printer involved.
+//
+// The cost of the stricter rule is that a code the printer clears silently and
+// later re-fires stays hidden until an explicit clear arrives. That is the
+// right trade: HMS codes are stable identifiers of conditions, not of
+// occurrences, and the printer restart that §6.1 notes is what actually resets
+// the printer's own HMS state also sends the explicit empty array.
 func (s *Server) reconcileHMSDismissals(printerID string, status printers.PrinterStatus) {
-	active := make([]string, 0, len(status.HMSErrors)+len(status.HMSWarnings))
-	for _, e := range status.HMSErrors {
-		active = append(active, e.Code)
+	if !status.HMSExplicitClear {
+		return
 	}
-	for _, e := range status.HMSWarnings {
-		active = append(active, e.Code)
-	}
-	s.hmsDismissTracker.Reconcile(printerID, active)
+	// An explicit `"hms": []` means an empty active set by definition, so
+	// everything this printer has dismissed is released.
+	s.hmsDismissTracker.Reconcile(printerID, nil)
 }
 
 // filterDismissedHMS returns a copy of status with any HMSErrors/HMSWarnings
