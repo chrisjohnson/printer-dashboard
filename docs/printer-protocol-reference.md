@@ -559,6 +559,11 @@ into status parsing.
 §4.1: some firmware stops sending the key instead, so state must decay after a couple of healthy
 reports rather than only on an explicit empty array.
 
+Those two are the only signals there are, and the difference between them matters more than it looks:
+`hms: []` is the printer *asserting* it has nothing to report, while an omitted key is the printer
+saying nothing about HMS at all. Treating the second as the first is what made dashboard dismissals
+fail to stick — see §6.2.
+
 Example: `attr = 0x03001200`, `code = 0x00020001` → `HMS_0300-1200-0002-0001`, severity *serious* —
 "The front cover of the toolhead fell off."
 
@@ -574,6 +579,86 @@ commands resolves it.**
 Two operational notes: dismissing the notification does not clear the underlying state, and a printer
 restart does. The stock message text is written for the vendor's own applications and is not
 diagnostic of the actual cause.
+
+### 6.2 There is no command that clears or acknowledges an HMS entry
+
+The Bambu MQTT protocol has **no** command that clears an entry from the printer's `hms` array,
+acknowledges it, or tells the printer a user has seen it. `hms` is a one-way report channel.
+
+The first piece of evidence is the documented command catalog. Every request a printer accepts is a
+`command` value under `print`, `system`, `pushing`, `upgrade`, `camera`, `xcam` or `mc_print`, and
+the full set in [OpenBambuAPI](https://github.com/Doridian/OpenBambuAPI/blob/main/mqtt.md) is:
+
+```
+info.get_version          pushing.pushall           upgrade.upgrade_confirm
+upgrade.consistency_confirm  upgrade.start         upgrade.get_history
+print.stop                print.pause              print.resume
+print.ams_change_filament print.ams_get_rfid       print.ams_user_setting
+print.ams_filament_setting print.ams_control       print.print_speed
+print.gcode_file          print.gcode_line         print.calibration
+print.unload_filament     print.project_file       print.skip_objects
+print.print_option        system.ledctrl           system.get_access_code
+system.set_accessories.nozzle  camera.ipcam_record_set  camera.ipcam_timelapse
+xcam.xcam_control_set     mc_print.push_info
+```
+
+None of them names HMS. `hms` appears in that document exactly once, as a field of the `pushall`
+*report*.
+
+The second piece of evidence is more useful, because it rules out the two commands that are often
+mistaken for an HMS clear. Both are undocumented in the catalog above but real, and both were probed
+directly against a live printer (H2C, firmware `01.02.00.00`) by publishing to
+`device/<serial>/request` while watching the resulting state — recorded in
+[Bambuddy issue #1830](https://github.com/maziggy/bambuddy/issues/1830):
+
+```
+BASELINE                 gcode_state=PAUSE  print_error=0x0500809C  hms=2
+clean_print_error        gcode_state=PAUSE  print_error=0x0         hms=2   <- dialog cleared
+resume (plain)           gcode_state=PAUSE  print_error=0x0500809C  hms=2   <- re-raised
+```
+
+- `{"print":{"command":"clean_print_error"}}` clears the **`print_error`** dialog — a different
+  channel — and left the `hms` array at the same two entries. It is not an HMS clear.
+- `{"print":{"command":"idle_ignore","err":"<full code>"}}` is BambuStudio's "dismiss this warning"
+  for a *paused* print, and it is fault-specific and unreliable: the same issue records an H2C that
+  ignored it and stayed paused. It addresses the print's blocked state, not the health report.
+
+So the only thing in the protocol that empties a printer's `hms` array is the printer deciding the
+condition is gone — which for a latched maintenance notice means the restart noted in §6.1 or the
+remediation in §6.3.
+
+What follows for a dashboard: a "Dismiss" control can only ever be local. This dashboard's dismissal
+is display-layer state, and since the fix for the "it keeps coming back" report it sticks for as long
+as the printer keeps reporting the code — across delta reports that omit `hms`, across the driver's
+staleness decay, and across re-assertions after a gap. It resets only when the printer sends an
+explicit `"hms": []`, so a genuinely new occurrence can still notify. The UI says as much on the
+button and in the notice popover, because "I dismissed it and it came back" is otherwise
+indistinguishable from "the dismissal did not work".
+
+### 6.3 Remediation instead of clearing: `print.calibration`
+
+Because an HMS entry cannot be cleared, the useful protocol-level action for a maintenance notice is
+to fix the condition it describes. For `HMS_0300-2E00-0003-0001` — *"The motor noise cancellation
+feature needs to be updated; please recalibrate."* — that is a motor-noise-cancellation calibration:
+
+```json
+{"print": {"sequence_id": "0", "command": "calibration", "option": 8}}
+```
+
+`option` is a bitmask:
+
+| Bit | Value | Calibration |
+|---|---|---|
+| 0 | 1 | lidar |
+| 1 | 2 | bed levelling |
+| 2 | 4 | vibration compensation |
+| 3 | 8 | **motor noise cancellation** |
+
+Two reasons this is documented here and not wired to a button: it is a *calibration run*, not an
+acknowledgement — the printer performs a multi-minute mechanical procedure, so issuing it while a
+print is running would damage it — and whether the entry then clears is the printer's call, not
+ours. A user who has run the calibration from the printer's own menu and still sees the code is
+looking at a printer that has not accepted the result, not at a dashboard that failed to clear it.
 
 ---
 

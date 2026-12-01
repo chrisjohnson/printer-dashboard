@@ -14,8 +14,19 @@ A self-hosted web dashboard for monitoring and controlling multiple 3D printers 
 - Pause / Resume / Cancel / Skip Object
 - Built-in and external camera feeds
 - Job completion and error notifications
+- Per-notification HMS dismiss — hides a notice on this dashboard only
 - Authentication for remote access
 - Docker deployment
+
+### Dismissing an HMS notice
+
+Bambu printers report health conditions as HMS codes, and the dashboard lets you dismiss an
+individual one. **Dismiss hides the notice on this dashboard; it does not clear anything on the
+printer** — the Bambu protocol has no command that acknowledges or clears an HMS entry (see
+[docs/printer-protocol-reference.md](docs/printer-protocol-reference.md) §6.2), so the printer keeps
+reporting the code until the underlying condition is actually resolved. A dismissal is remembered
+across dashboard restarts in `~/.printer-dashboard/hms_dismissed.json`, and it stops applying once
+the printer sends an explicit `"hms": []`, so a later occurrence of the same code notifies again.
 
 ### Bambu transport selection
 

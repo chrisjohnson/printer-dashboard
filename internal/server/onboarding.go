@@ -766,6 +766,16 @@ const indexDashboardTemplate = `<!DOCTYPE html>
        row — dim it and keep it on one line so the human-readable message stays
        what you scan first, and a long code never breaks mid-token. */
     .hms-row .hms-code { opacity: 0.6; font-size: 0.92em; white-space: nowrap; }
+    /* The one honest sentence about what Dismiss does, rendered under the rows
+       whenever there is a dismissible row to explain. Deliberately not a banner:
+       it is context, not a fault, so it takes no severity colour and no bell
+       count. It lives inside .hms-list rather than beside it so renderCard() and
+       updateCard() — which replaces that container's innerHTML wholesale — can
+       never disagree about whether it is present (the K-053 drift class). */
+    .hms-note {
+      padding: 2px 2px 0; font-size: 0.75rem; line-height: 1.35;
+      opacity: 0.62; text-align: left;
+    }
 
     /* Notice popover — the dropdown the header bell opens, holding the error
        banner and every HMS row. Notices used to sit inline in the card body;
@@ -3043,16 +3053,31 @@ const indexDashboardTemplate = `<!DOCTYPE html>
       document.querySelectorAll('.card').forEach(refreshCardOverlays);
     }
 
+    // The two sentences that make dismissal honest, in one place so the button
+    // tooltip and the popover footnote cannot drift into saying different
+    // things. Both state the same fact: dismissal is local to this dashboard.
+    var HMS_DISMISS_TITLE = 'Hides this notice on this dashboard only \u2014 the printer ' +
+      'keeps reporting it.';
+    var HMS_DISMISS_NOTE = 'Dismiss hides the notice here only; it does not clear ' +
+      'anything on the printer.';
+
     // Builds one HMS entry's row markup: severity styling, the entry text
     // (code rendered dimmer than the message via .hms-code), and a Dismiss
     // button carrying enough data (printer id + HMS code) for a click handler
     // to call POST /api/printers/{id}/hms/dismiss.
+    //
+    // The button's title is load-bearing, not decoration: the Bambu protocol has
+    // no command that clears or acknowledges an HMS entry, so dismissal hides
+    // the row on this dashboard and nothing more. Without saying so, a user who
+    // dismisses a latched maintenance notice and sees it again after a redeploy
+    // (or, before the stickiness fix, after the next status push) has no way to
+    // tell "the printer is still reporting it" from "my dismissal did not work".
     function hmsRowHtml(printerId, entry, severityCls) {
       const code = '<span class="hms-code">(' + escapeHtml(entry.code) + ')</span>';
       const text = entry.message ? (escapeHtml(entry.message) + ' ' + code) : code;
       return '<div class="hms-row ' + severityCls + '" data-hms-code="' + escapeHtml(entry.code) + '">' +
         '<span class="hms-text">' + text + '</span>' +
-        '<button class="hms-dismiss" type="button" data-printer-id="' + escapeHtml(printerId) + '" data-hms-code="' + escapeHtml(entry.code) + '" onclick="dismissHms(\'' + escapeJsString(printerId) + '\',\'' + escapeJsString(entry.code) + '\')">Dismiss</button>' +
+        '<button class="hms-dismiss" type="button" title="' + HMS_DISMISS_TITLE + '" data-printer-id="' + escapeHtml(printerId) + '" data-hms-code="' + escapeHtml(entry.code) + '" onclick="dismissHms(\'' + escapeJsString(printerId) + '\',\'' + escapeJsString(entry.code) + '\')">Dismiss</button>' +
       '</div>';
     }
 
@@ -3084,10 +3109,20 @@ const indexDashboardTemplate = `<!DOCTYPE html>
     // drift out of sync (see K-053 for the documented history of exactly this
     // class of drift, and bannerHtml()/toggleBanner() above for the precedent
     // this follows).
+    //
+    // When there is at least one dismissible row, the helper also emits the
+    // one-line note explaining what dismissing one actually does. It counts
+    // only errors and warnings, not advisories: an advisory has no Dismiss
+    // button to explain (see advisoryRowHtml), so annotating a popover holding
+    // nothing else would describe a control that is not there.
     function hmsRowsHtml(printerId, errors, warnings, advisories) {
-      return (errors || []).map(function(e) { return hmsRowHtml(printerId, e, 'hms-error'); }).join('') +
+      const rows = (errors || []).map(function(e) { return hmsRowHtml(printerId, e, 'hms-error'); }).join('') +
         (warnings || []).map(function(e) { return hmsRowHtml(printerId, e, 'hms-warning'); }).join('') +
         (advisories || []).map(function(e) { return advisoryRowHtml(e); }).join('');
+      const dismissible = (errors || []).length + (warnings || []).length;
+      return dismissible > 0
+        ? rows + '<div class="hms-note">' + HMS_DISMISS_NOTE + '</div>'
+        : rows;
     }
 
     function cmd(id, action) {
@@ -3436,6 +3471,15 @@ const indexDashboardTemplate = `<!DOCTYPE html>
           var rows = card ? card.querySelectorAll('.hms-row') : [];
           for (var i = 0; i < rows.length; i++) {
             if (rows[i].getAttribute('data-hms-code') === code) { rows[i].remove(); break; }
+          }
+          // The footnote explains the Dismiss buttons, so drop it once the last
+          // dismissible row is gone rather than leaving an explanation of a
+          // control nobody can reach. Advisory rows have no data-hms-code and
+          // are deliberately not counted here. updateCard() rebuilds the list
+          // from the server's next push anyway; this only covers the gap.
+          if (card && !card.querySelector('.hms-row[data-hms-code]')) {
+            var note = card.querySelector('.hms-note');
+            if (note) note.remove();
           }
           // Removing a row can take the stack back under the scroll cap (or to
           // empty), so re-measure to drop the fade / the wrapper itself.

@@ -334,7 +334,15 @@ func (c *Client) Status() printers.PrinterStatus {
 // slowing down MQTT processing.
 func (c *Client) setStatus(s printers.PrinterStatus) {
 	c.mu.Lock()
-	c.status = s
+	// HMSExplicitClear describes the one report that produced this push, so it
+	// is dropped from the *cached* copy while still going out on the channel.
+	// Every other publisher (markTransportLost, SetModel, an auth verdict)
+	// builds its status from Status(), and without this they would re-broadcast
+	// a clear the printer asserted some reports ago as if it had just arrived —
+	// which the server would act on by resetting dismissals for nothing.
+	cached := s
+	cached.HMSExplicitClear = false
+	c.status = cached
 	c.mu.Unlock()
 
 	if c.StatusCh != nil {
@@ -1083,6 +1091,12 @@ func (c *Client) handleReport(_ mqtt.Client, msg mqtt.Message) {
 	s.AuthInvalid = false
 	s.LastUpdate = reportAt.UnixMilli()
 	hadHMSErrors := len(s.HMSErrors) > 0
+	// HMSExplicitClear describes *this* report, so it starts false on every
+	// real status and is only raised by the `"hms": []` branch below. setStatus
+	// already keeps the cached copy clear, so this is belt-and-braces rather
+	// than the guarantee — but handleReport is where the flag is decided, and
+	// it should read as if it owns the decision.
+	s.HMSExplicitClear = false
 
 	// Light state — parse from print.lights_report (the actual wire format
 	// for Bambu light state reports). The old system.ledctrl path only
@@ -1248,6 +1262,11 @@ func (c *Client) handleReport(_ mqtt.Client, msg mqtt.Message) {
 	// the explicit recovery signal.
 	if p.HMS != nil {
 		s.HMSErrors, s.HMSWarnings = splitHMS(p.HMS, c.model)
+		// The printer itself said "nothing to report". This is the only path
+		// that sets the flag: the decay below empties the same slices, but it
+		// is the dashboard guessing from silence, and the server must not
+		// mistake the guess for a clear (see server.reconcileHMSDismissals).
+		s.HMSExplicitClear = len(p.HMS) == 0
 		c.hmsHealthyStreak = 0
 	} else if p.GcodeState != "" && isHealthyGcodeState(p.GcodeState) {
 		// Staleness decay: some firmware simply stops sending "hms" once a

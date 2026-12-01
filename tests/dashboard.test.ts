@@ -1405,3 +1405,152 @@ test.describe('List order — error kinds', () => {
     expect(order).toEqual(['printer-dead', 'printer-run', 'printer-fault']);
   });
 });
+
+test.describe('HMS dismissal', () => {
+  // The reported bug: an owner dismissed the H2S motor-noise notice ("The motor
+  // noise cancellation feature needs to be updated; please recalibrate.") and
+  // it came straight back. Part of that was server-side, but the part the
+  // frontend owns is the browser cache merge — these specs drive the real
+  // mergeWithCache()/updateCard() path so a regression in either direction is
+  // caught here rather than on a printer.
+  const motorNoise = {
+    code: 'HMS_0300-2E00-0003-0001',
+    module: 'mc',
+    severity: 'common',
+    message:
+      'The motor noise cancellation feature needs to be updated; please recalibrate.',
+  };
+
+  const hmsPrinter = {
+    id: 'zz-hms',
+    name: 'ZZ H2S',
+    type: 'bambu',
+    online: true,
+    state: 'printing',
+    progress: 0.33,
+    remaining_time: 6000,
+    elapsed_time: 3000,
+    current_file: 'plate_1.gcode',
+    current_layer: 12,
+    total_layers: 144,
+    bed_temp: 55,
+    bed_target_temp: 55,
+    nozzle_temp: 220,
+    nozzle_target_temp: 220,
+    chamber_temp: 32,
+    chamber_target_temp: 0,
+    has_chamber: true,
+    hms_errors: [],
+    hms_warnings: [motorNoise],
+  };
+
+  const mount = async (
+    page: Page,
+    status: Record<string, unknown> & { id: string },
+  ) => {
+    await silenceWebSocket(page);
+    await page.goto('/');
+    await waitForFleet(page);
+    await page.evaluate((printer) => {
+      const w = window as any;
+      w._printerCache[printer.id] = printer;
+      document
+        .getElementById('printer-list')!
+        .insertAdjacentHTML('beforeend', w.renderCard(printer));
+      w.refreshCardOverlays(document.getElementById('printer-' + printer.id));
+    }, status);
+  };
+
+  // Pushes `update` through the same two calls the WebSocket handler makes, so
+  // the merge is exercised and not just the render.
+  const push = async (page: Page, update: Record<string, unknown>) => {
+    await page.evaluate((patch) => {
+      const w = window as any;
+      w.updateCard(w.mergeWithCache(patch));
+    }, update);
+  };
+
+  const hmsRows = (page: Page) =>
+    page.locator('#printer-zz-hms .hms-row[data-hms-code]');
+
+  test('a push reporting no HMS entries removes the rendered rows', async ({
+    page,
+  }) => {
+    await mount(page, hmsPrinter);
+    await expect(hmsRows(page)).toHaveCount(1);
+
+    // The server sends hms_warnings: [] once the code is dismissed or cleared.
+    // An empty array has to win over the cached non-empty one — that is the
+    // whole reason both keys are serialized without omitempty.
+    await push(page, { id: 'zz-hms', hms_errors: [], hms_warnings: [] });
+    await expect(hmsRows(page)).toHaveCount(0);
+  });
+
+  test('a push that omits the HMS keys leaves the cached rows alone', async ({
+    page,
+  }) => {
+    await mount(page, hmsPrinter);
+
+    // The counterpart of the test above, and the reason it can pass: a delta
+    // report that says nothing about HMS must not be read as "nothing to
+    // report". mergeWithCache only lets a present field override, so the rows
+    // survive — which is exactly why an *empty* array must be present rather
+    // than omitted when the server means "cleared".
+    await push(page, { id: 'zz-hms', progress: 0.5 });
+    await expect(hmsRows(page)).toHaveCount(1);
+    await expect(hmsRows(page).first()).toHaveAttribute(
+      'data-hms-code',
+      motorNoise.code,
+    );
+  });
+
+  test('the Dismiss button says what dismissing actually does', async ({
+    page,
+  }) => {
+    await mount(page, hmsPrinter);
+    // The Bambu protocol has no command that clears an HMS entry, so the only
+    // honest description of this control is "hides it here". Asserted as a
+    // substring of the title rather than the whole sentence so rewording the
+    // tail does not break the spec, but the claim itself has to stay.
+    await expect(hmsRows(page).locator('.hms-dismiss')).toHaveAttribute(
+      'title',
+      /hides this notice on this dashboard only/i,
+    );
+  });
+
+  test('the popover notes that dismissal is local, and only when there is something to dismiss', async ({
+    page,
+  }) => {
+    await mount(page, hmsPrinter);
+    const note = page.locator('#printer-zz-hms .hms-note');
+    await expect(note).toHaveCount(1);
+    await expect(note).toContainText('hides the notice here only');
+
+    // Once the last dismissible row is gone the explanation goes with it — a
+    // footnote describing a control nobody can reach is its own little lie.
+    await push(page, { id: 'zz-hms', hms_errors: [], hms_warnings: [] });
+    await expect(note).toHaveCount(0);
+  });
+
+  test('an advisory-only popover gets no dismissal footnote', async ({
+    page,
+  }) => {
+    await mount(page, {
+      ...hmsPrinter,
+      hms_warnings: [],
+      advisories: [
+        {
+          source: 'print_error',
+          code: '0500-C011',
+          message: 'SD card is degraded',
+        },
+      ],
+    });
+    // Advisories render as .hms-row but carry no Dismiss button (the printer
+    // re-asserts them until the underlying condition is fixed), so there is
+    // nothing for the note to explain.
+    await expect(page.locator('#printer-zz-hms .hms-row[data-hms-code]')).toHaveCount(0);
+    await expect(page.locator('#printer-zz-hms .hms-note')).toHaveCount(0);
+    await expect(page.locator('#printer-zz-hms .hms-row[data-advisory-source]')).toHaveCount(1);
+  });
+});
