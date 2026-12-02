@@ -107,7 +107,7 @@ func rawBool(v json.RawMessage) (bool, bool) {
 
 // rawInt returns v as an int64 plus whether v actually was a number. Floats are
 // accepted and truncated (JSON has no integer type, so a firmware that marshals
-// 4293340957 as 4.293340957e9 is still saying the same thing).
+// 4281558732 as 4.293340957e9 is still saying the same thing).
 func rawInt(v json.RawMessage) (int64, bool) {
 	if len(v) == 0 {
 		return 0, false
@@ -158,7 +158,7 @@ func isHex(s string) bool {
 }
 
 // normalizeColor accepts the printer's two colour spellings — the
-// filament_color_rgba strings ("E72F1DFF") and, as a fallback, a converted
+// filament_color_rgba strings ("3366CCFF") and, as a fallback, a converted
 // ARGB integer — and returns 8 hex digits, RRGGBBAA, upper case. Anything that
 // is not a colour comes back as "", which the UI renders as "no colour" rather
 // than as black.

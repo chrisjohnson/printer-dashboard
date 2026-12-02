@@ -44,11 +44,11 @@ const liveFilamentResponse = `{
     "status": {
       "print_stats": {"state": "printing", "filename": "cube_PLA_1h0m.gcode"},
       "print_task_config": {
-        "filament_vendor": ["Stubmaker", "Polymaker", "NONE", "NONE"],
+        "filament_vendor": ["Stubmaker", "Stubmaker", "NONE", "NONE"],
         "filament_type": ["PLA", "PETG", "NONE", "NONE"],
-        "filament_sub_type": ["StubSpeed", "PolyLite", "NONE", "NONE"],
-        "filament_color": [4293340957, 4278204278, 4294967295, 4294967295],
-        "filament_color_rgba": ["E72F1DFF", "003776FF", "FFFFFFFF", "FFFFFFFF"],
+        "filament_sub_type": ["StubSpeed", "StubLite", "NONE", "NONE"],
+        "filament_color": [4281558732, 4291590656, 4294967295, 4294967295],
+        "filament_color_rgba": ["3366CCFF", "CC7A00FF", "FFFFFFFF", "FFFFFFFF"],
         "filament_official": [false, false, false, false],
         "filament_exist": [true, true, false, false],
         "filament_sku": [0, 0, 0, 0]
@@ -105,8 +105,8 @@ func TestBuildToolheads_LoadedAndEmptyFilament(t *testing.T) {
 		loaded           bool
 		channel, errCode string
 	}{
-		{0, "PLA", "StubSpeed", "Stubmaker", "E72F1DFF", true, "load_finish", ""},
-		{1, "PETG", "PolyLite", "Polymaker", "003776FF", true, "load_finish", ""},
+		{0, "PLA", "StubSpeed", "Stubmaker", "3366CCFF", true, "load_finish", ""},
+		{1, "PETG", "StubLite", "Stubmaker", "CC7A00FF", true, "load_finish", ""},
 		{2, "", "", "", "", false, "wait_insert", ""},
 		{3, "", "", "", "", false, "wait_insert", ""},
 	}
@@ -275,15 +275,15 @@ func TestBuildToolheads_ArgbColorFallback(t *testing.T) {
 	const body = `{"result":{"status":{
       "print_task_config": {
         "filament_exist": [true, true, true, true],
-        "filament_color": [4293340957, 4278190335, 4278190080, 4294967295],
-        "filament_color_rgba": [null, "003776FF", null, null]
+        "filament_color": [4281558732, 4278190335, 4278190080, 4294967295],
+        "filament_color_rgba": [null, "CC7A00FF", null, null]
       }
     }}}`
 
 	heads, _ := buildToolheads(queryStatusOf(t, body))
 	// T3's only colour source is the FFFFFFFF sentinel, so it reads as
 	// colour-unknown rather than as a white spool.
-	want := []string{"E72F1DFF", "003776FF", "000000FF", ""}
+	want := []string{"3366CCFF", "CC7A00FF", "000000FF", ""}
 	for i, w := range want {
 		if heads[i].Color != w {
 			t.Errorf("T%d.Color = %q; want %q", i, heads[i].Color, w)
@@ -298,9 +298,9 @@ func TestArgbToRGBA_ToolheadColors(t *testing.T) {
 		argb int64
 		want string
 	}{
-		{4293340957, "E72F1DFF"}, // 0xFFE72F1D
-		{4294506524, "F8F81CFF"}, // 0xFFF8F81C
-		{4278204278, "003776FF"}, // 0xFF003776
+		{4281558732, "3366CCFF"}, // 0xFF3366CC
+		{4278233727, "00AA7FFF"}, // 0xFF00AA7F
+		{4291590656, "CC7A00FF"}, // 0xFFCC7A00
 		{4294967295, "FFFFFFFF"},
 		{0, "00000000"},
 	}
@@ -316,11 +316,11 @@ func TestNormalizeToolheadColor(t *testing.T) {
 		in   string
 		want string
 	}{
-		{"E72F1DFF", "E72F1DFF"},
-		{"e72f1dff", "E72F1DFF"},
-		{"#E72F1DFF", "E72F1DFF"},
-		{" E72F1DFF ", "E72F1DFF"},
-		{"E72F1D", "E72F1DFF"},   // 6-digit RGB gains an opaque alpha
+		{"3366CCFF", "3366CCFF"},
+		{"3366ccff", "3366CCFF"},
+		{"#3366CCFF", "3366CCFF"},
+		{" 3366CCFF ", "3366CCFF"},
+		{"3366CC", "3366CCFF"},   // 6-digit RGB gains an opaque alpha
 		{"", ""},
 		{"NONE", ""},             // the vendor's no-value token
 		{"GGGGGG", ""},           // not hex
@@ -370,7 +370,7 @@ func TestBuildToolheads_FilamentDetectFallback(t *testing.T) {
         "filament_color_rgba": ["FFFFFFFF","FFFFFFFF","FFFFFFFF","FFFFFFFF"]
       },
       "filament_detect": {"info": [
-        {"VENDOR": "Polymaker", "MAIN_TYPE": "PLA", "SUB_TYPE": "PolyLite", "ARGB_COLOR": 4278204278},
+        {"VENDOR": "Stubmaker", "MAIN_TYPE": "PLA", "SUB_TYPE": "StubLite", "ARGB_COLOR": 4291590656},
         {"VENDOR": "NONE", "MAIN_TYPE": "NONE", "SUB_TYPE": "NONE", "ARGB_COLOR": 4294967295},
         {"VENDOR": "NONE", "MAIN_TYPE": "NONE", "SUB_TYPE": "NONE", "ARGB_COLOR": 4294967295},
         {"VENDOR": "NONE", "MAIN_TYPE": "NONE", "SUB_TYPE": "NONE", "ARGB_COLOR": 4294967295}
@@ -378,10 +378,10 @@ func TestBuildToolheads_FilamentDetectFallback(t *testing.T) {
     }}}`
 	heads, _ := buildToolheads(queryStatusOf(t, body))
 
-	if heads[0].Material != "PLA" || heads[0].SubType != "PolyLite" || heads[0].Vendor != "Polymaker" {
+	if heads[0].Material != "PLA" || heads[0].SubType != "StubLite" || heads[0].Vendor != "Stubmaker" {
 		t.Errorf("T0 = %+v; want the RFID identity used as the fallback", heads[0])
 	}
-	if heads[0].Color != "003776FF" {
+	if heads[0].Color != "CC7A00FF" {
 		t.Errorf("T0.Color = %q; want the RFID ARGB colour converted", heads[0].Color)
 	}
 	// An all-NONE card is not an identity: the slot stays unknown-but-loaded

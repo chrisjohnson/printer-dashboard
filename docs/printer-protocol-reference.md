@@ -898,19 +898,21 @@ name rather than as an error, so a malformed query fails silently.
 
 #### `print_task_config` — where the loaded spools actually live
 
-Four-element arrays, indexed by toolhead (T0-T3), all in one object:
+Four-element arrays, indexed by toolhead (T0-T3), all in one object. The keys
+and value types below are what the owner's U1 actually returns; the example
+values are the synthetic ones the test fixtures use, not that machine's spools:
 
-| Key | Type | Observed |
+| Key | Type | Example value |
 |---|---|---|
-| `filament_vendor` | `[4]string` | `"Snapmaker"`, `"Polymaker"`, `"NONE"` |
+| `filament_vendor` | `[4]string` | `"Stubmaker"`, `"NONE"` |
 | `filament_type` | `[4]string` | `"PLA"`, `"PETG"`, `"NONE"` |
-| `filament_sub_type` | `[4]string` | `"SnapSpeed"`, `"HF"`, `"PolyLite"`, `"NONE"` |
-| `filament_color` | `[4]int` | ARGB integer, e.g. `4293340957` = `0xFFE72F1D` |
-| `filament_color_rgba` | `[4]string` | the same colour as `RRGGBBAA`: `"E72F1DFF"` |
+| `filament_sub_type` | `[4]string` | `"StubSpeed"`, `"StubLite"`, `"NONE"` |
+| `filament_color` | `[4]int` | ARGB integer, e.g. `4281558732` = `0xFF3366CC` |
+| `filament_color_rgba` | `[4]string` | the same colour as `RRGGBBAA`: `"3366CCFF"` |
 | `filament_exist` | `[4]bool` | `true` for a loaded channel |
 | `filament_official` | `[4]bool` | vendor-authentic spool flag |
 | `filament_color_multi` | `[4]object` | `{nums, alpha, mode, colors:[RRGGBB…]}` — multi-colour filaments |
-| `filament_sku`, `filament_spool_id` | `[4]int` | observed `0` |
+| `filament_sku`, `filament_spool_id` | `[4]int` | `0` in every observation |
 | `filament_edit`, `filament_soft` | `[4]bool` | app-side flags |
 
 It also carries the print task itself (`extruder_map_table`, `extruders_used`,

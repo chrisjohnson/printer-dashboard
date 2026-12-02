@@ -316,9 +316,9 @@ Snapmaker spool, before and after printing a few metres off it.
 
 ### What does an unrecognised (non-RFID) spool look like on the wire?
 
-A third-party spool was observed described in full (`Polymaker` / `PETG` /
-`PolyLite`) in `print_task_config` — but that is what the app was *told*, not
-what the reader saw, and there is no flag distinguishing the two. A channel with
+A third-party (non-official) spool was observed described in full in
+`print_task_config` — vendor, type and sub-type all populated — but that is what
+the app was *told*, not what the reader saw, and no flag distinguishes the two. A channel with
 `filament_exist: true` and `filament_type: "NONE"` is the expected shape for a
 loaded spool nobody identified; it has not been observed.
 

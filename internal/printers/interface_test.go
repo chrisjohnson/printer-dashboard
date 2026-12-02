@@ -123,7 +123,7 @@ func TestPrinterStatusAlwaysSerializesToolheadFields(t *testing.T) {
 
 	data, err = json.Marshal(PrinterStatus{
 		ID:             "u1-1",
-		Toolheads:      []ToolheadFilament{{Index: 0, Material: "PLA", Color: "E72F1DFF", Loaded: true}},
+		Toolheads:      []ToolheadFilament{{Index: 0, Material: "PLA", Color: "3366CCFF", Loaded: true}},
 		ActiveToolhead: 0,
 	})
 	if err != nil {
@@ -133,7 +133,7 @@ func TestPrinterStatusAlwaysSerializesToolheadFields(t *testing.T) {
 	if err := json.Unmarshal(data, &back); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	if len(back.Toolheads) != 1 || back.Toolheads[0].Color != "E72F1DFF" || !back.Toolheads[0].Loaded {
+	if len(back.Toolheads) != 1 || back.Toolheads[0].Color != "3366CCFF" || !back.Toolheads[0].Loaded {
 		t.Errorf("Toolheads = %+v; want the loaded PLA slot back", back.Toolheads)
 	}
 	if back.ActiveToolhead != 0 {

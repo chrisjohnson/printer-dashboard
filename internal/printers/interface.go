@@ -238,11 +238,12 @@ type ToolheadFilament struct {
 	// Empty when the channel has no readable material information — an empty
 	// slot, or a non-RFID spool the reader could not identify.
 	Material string `json:"material"`
-	// SubType is the vendor's product line within Material (e.g. "HF",
-	// "SnapSpeed"). Empty when unknown.
+	// SubType is the vendor's product line within Material (a more specific
+	// name than the bare material, e.g. a high-speed variant of PLA). Empty
+	// when unknown.
 	SubType string `json:"sub_type"`
-	// Vendor is who made the filament ("Snapmaker", "Polymaker"). Empty when
-	// unknown.
+	// Vendor is who made the filament — the printer's own brand or a third
+	// party's, exactly as the app was told. Empty when unknown.
 	Vendor string `json:"vendor"`
 	// Color is the filament colour as 8 hex digits, RRGGBBAA — the same
 	// convention FilamentSlot.Color uses so one CSS rule styles both swatches.

@@ -104,9 +104,9 @@ const QUERY = {
       print_task_config: {
         filament_vendor: ['Stubmaker', 'Stubmaker', 'NONE', 'NONE'],
         filament_type: ['PLA', 'PETG', 'NONE', 'NONE'],
-        filament_sub_type: ['StubSpeed', 'HF', 'NONE', 'NONE'],
-        filament_color: [4293340957, 4294506524, 4294967295, 4294967295],
-        filament_color_rgba: ['E72F1DFF', 'F8F81CFF', 'FFFFFFFF', 'FFFFFFFF'],
+        filament_sub_type: ['StubSpeed', 'StubHF', 'NONE', 'NONE'],
+        filament_color: [4281558732, 4278233727, 4294967295, 4294967295],
+        filament_color_rgba: ['3366CCFF', '00AA7FFF', 'FFFFFFFF', 'FFFFFFFF'],
         filament_exist: [true, true, false, false],
         filament_official: [false, false, false, false],
       },

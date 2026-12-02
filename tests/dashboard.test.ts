@@ -1563,7 +1563,7 @@ test.describe('HMS dismissal', () => {
 // Bambu AMS panel: one slot per toolhead, colour swatch, material, empty
 // styling, active highlight. The stub U1 (tests/stub/snapmaker.js) answers
 // /printer/objects/query with the object shapes a live U1 was observed to
-// return — T0 PLA (E72F1DFF) and T1 PETG (F8F81CFF) loaded, T2/T3 empty, T0
+// return — T0 PLA (3366CCFF) and T1 PETG (00AA7FFF) loaded, T2/T3 empty, T0
 // active — so these specs run against the real driver parse path, not a
 // hand-written status, except where a spec deliberately injects one.
 // ---------------------------------------------------------------------------
@@ -1601,7 +1601,7 @@ test.describe('U1 toolheads', () => {
 
     await expect(slot(page, 0).locator('.ams-color')).toHaveAttribute(
       'style',
-      /background-color:\s*#E72F1DFF/,
+      /background-color:\s*#3366CCFF/,
     );
     await expect(slot(page, 0).locator('.ams-tray-type')).toHaveText('PLA');
     await expect(slot(page, 0).locator('.ams-tray-remaining')).toHaveText(
@@ -1610,7 +1610,7 @@ test.describe('U1 toolheads', () => {
 
     await expect(slot(page, 1).locator('.ams-color')).toHaveAttribute(
       'style',
-      /background-color:\s*#F8F81CFF/,
+      /background-color:\s*#00AA7FFF/,
     );
     await expect(slot(page, 1).locator('.ams-tray-type')).toHaveText('PETG');
 

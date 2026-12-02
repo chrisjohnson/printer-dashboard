@@ -1920,8 +1920,8 @@ func TestHandleQueryReport_ToolheadsPopulated(t *testing.T) {
 	if s.ActiveToolhead != 1 {
 		t.Errorf("ActiveToolhead = %d; want 1", s.ActiveToolhead)
 	}
-	if s.Toolheads[0].Material != "PLA" || s.Toolheads[0].Color != "E72F1DFF" || !s.Toolheads[0].Loaded {
-		t.Errorf("T0 = %+v; want loaded PLA in E72F1DFF", s.Toolheads[0])
+	if s.Toolheads[0].Material != "PLA" || s.Toolheads[0].Color != "3366CCFF" || !s.Toolheads[0].Loaded {
+		t.Errorf("T0 = %+v; want loaded PLA in 3366CCFF", s.Toolheads[0])
 	}
 	if s.Toolheads[2].Loaded || s.Toolheads[2].Channel != "wait_insert" {
 		t.Errorf("T2 = %+v; want an empty wait_insert channel", s.Toolheads[2])
