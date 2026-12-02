@@ -875,12 +875,15 @@ which will then block movement controls if the UI gates on state.
 **Timeouts in use:** 10 s status and commands, 120 s G-code, 5 s WebSocket handshake, 3 s poll
 interval, 15 s reconnect backoff. No retries are attempted on failure.
 
-### 9.7 Filament system (verified against a live U1)
+### 9.7 Filament system (verified against the owner's U1)
 
-Everything in this section was read from a running U1 with **read-only**
+Everything in this section was read from the owner's U1 with **read-only**
 `GET /printer/objects/query` calls. No G-code was sent, so the states a load or
 unload passes through are still unverified — they are in
-[`printer-protocol-unverified.md`](printer-protocol-unverified.md).
+[`printer-protocol-unverified.md`](printer-protocol-unverified.md). The
+concrete vendor / material / colour strings anywhere in this repo are synthetic
+stand-ins (the fixtures' own values): what was measured is the shape, the key
+names and the sentinel behaviour, and that is what is recorded here.
 
 The dashboard fetches all of it in one request, on the same 3 s poll tick as the
 print-progress objects:

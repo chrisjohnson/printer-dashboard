@@ -292,8 +292,9 @@ func TestBuildToolheads_ArgbColorFallback(t *testing.T) {
 }
 
 func TestArgbToRGBA_ToolheadColors(t *testing.T) {
-	// The exact integers a live U1 reported for three real spools, plus the
-	// no-colour sentinel.
+	// Synthetic stand-ins for the integers the owner's U1 reports (same
+	// ARGB→RGBA rotation, none of its actual spool colours), plus the no-colour
+	// sentinel.
 	tests := []struct {
 		argb int64
 		want string
