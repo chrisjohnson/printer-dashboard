@@ -125,6 +125,10 @@ func New(cfg config.PrinterDef) *Printer {
 			Type: "snapmaker",
 			// U1 has no chamber heater — unconditionally false.
 			HasChamber: false,
+			// Nothing has been read yet, so no toolhead is known to be active.
+			// 0 would be a claim, not an absence: it is a valid toolhead index
+			// and the UI would highlight T0 on a card that has no data.
+			ActiveToolhead: -1,
 		},
 		httpClient: &http.Client{
 			Timeout: 10 * time.Second,
@@ -158,6 +162,9 @@ func (p *Printer) Connect(ctx context.Context) error {
 			Type:     "snapmaker",
 			State:    "error",
 			ErrorMsg: fmt.Sprintf("initial status: %v", err),
+			// Same sentinel as New(): no toolhead is known to be active, and 0
+			// would highlight T0 on a card that has read nothing.
+			ActiveToolhead: -1,
 		})
 	} else {
 		p.handleStatusReport(status)
@@ -391,11 +398,28 @@ func (p *Printer) fetchStatus(ctx context.Context) (*apiPrinterResponse, error) 
 	return status, nil
 }
 
+// queryObjects lists the Moonraker objects the driver polls on every REST tick.
+//
+// The first three carry print progress and position. The rest are the U1's
+// filament surface: print_task_config holds the per-channel spool data (type,
+// colour, existence — the arrays the app itself reads back), the two
+// space-named filament_feed modules hold each channel's feeder state and error,
+// filament_detect is the raw RFID read (a fallback: observed all-NONE on a
+// printer with three loaded spools), and toolhead says which extruder is active.
+// One combined query is what the live printer answers in a single 200, so the
+// panel costs no extra request.
+//
+// The spaces in the filament_feed names must stay percent-encoded: they are part
+// of the object name, not a separator.
+const queryObjects = "print_stats&virtual_sdcard&gcode_move&print_task_config&toolhead" +
+	"&filament_feed%20left&filament_feed%20right&filament_detect"
+
 // fetchQueryStatus performs a GET /printer/objects/query to retrieve
-// Moonraker-style print progress data (file, layers, progress, homed state).
+// Moonraker-style print progress data (file, layers, progress, homed state)
+// and the U1's per-toolhead filament channels.
 // This is a secondary data source — failure is non-fatal.
 func (p *Printer) fetchQueryStatus(ctx context.Context) (*moonrakerQueryResponse, error) {
-	req, err := p.buildRequest(http.MethodGet, "/printer/objects/query?print_stats&virtual_sdcard&gcode_move", nil)
+	req, err := p.buildRequest(http.MethodGet, "/printer/objects/query?"+queryObjects, nil)
 	if err != nil {
 		return nil, fmt.Errorf("building request: %w", err)
 	}
@@ -567,6 +591,15 @@ func (p *Printer) handleQueryReport(q *moonrakerQueryResponse) {
 		}
 	}
 
+	// Filament channels — the U1's per-toolhead spools and which toolhead is
+	// active. Assigned wholesale from this response rather than merged with the
+	// cached slice, and always assigned, even when the response carried no
+	// filament objects at all: a spool the printer has since unloaded has to
+	// leave the card, and mergeWithCache() can only clear a field the driver
+	// actually re-sends. A failed query never gets here, so the last known
+	// filament state survives like the rest of the cached status.
+	current.Toolheads, current.ActiveToolhead = buildToolheads(q.Result.Status)
+
 	p.setStatus(current)
 }
 
@@ -667,11 +700,27 @@ func (p *Printer) baseURL() string {
 
 // buildRequest creates an HTTP request to the printer's REST API, injecting
 // the access code as both a query parameter and a header.
-func (p *Printer) buildRequest(method, path string, body io.Reader) (*http.Request, error) {
-	url := p.baseURL() + path
-	if p.cfg.AccessCode != "" {
-		url += "?access_code=" + p.cfg.AccessCode
+//
+// The path may already carry a query string — the object query does
+// (/printer/objects/query?print_stats&…) — so the separator has to be chosen
+// from what is already there. Appending "?access_code=" unconditionally produced
+// a URL with two "?" and an object list nobody recognises, which is a silent
+// failure: Moonraker answers the malformed query without the filament objects,
+// and the card simply never fills in.
+func buildURL(base, path, accessCode string) string {
+	url := base + path
+	if accessCode != "" {
+		if strings.Contains(path, "?") {
+			url += "&access_code=" + accessCode
+		} else {
+			url += "?access_code=" + accessCode
+		}
 	}
+	return url
+}
+
+func (p *Printer) buildRequest(method, path string, body io.Reader) (*http.Request, error) {
+	url := buildURL(p.baseURL(), path, p.cfg.AccessCode)
 	req, err := http.NewRequest(method, url, body)
 	if err != nil {
 		return nil, err

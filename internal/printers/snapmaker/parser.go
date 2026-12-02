@@ -130,6 +130,18 @@ type queryStatus struct {
 	PrintStats    *printStatsReport    `json:"print_stats,omitempty"`
 	VirtualSDCard *virtualSDCardReport `json:"virtual_sdcard,omitempty"`
 	GcodeMove     *gcodeMoveReport     `json:"gcode_move,omitempty"`
+
+	// Filament-bearing objects for the U1's four feeder channels. Kept as raw
+	// JSON on purpose: these are Snapmaker extensions to Klipper whose value
+	// types are not guaranteed across firmware versions, and a strict struct
+	// decode that trips on one surprise would fail the whole query response and
+	// take print_stats/virtual_sdcard down with it. parseFilament* below read
+	// them field by field and ignore whatever they cannot understand.
+	PrintTaskConfig json.RawMessage `json:"print_task_config,omitempty"`
+	Toolhead        json.RawMessage `json:"toolhead,omitempty"`
+	FilamentFeedL   json.RawMessage `json:"filament_feed left,omitempty"`
+	FilamentFeedR   json.RawMessage `json:"filament_feed right,omitempty"`
+	FilamentDetect  json.RawMessage `json:"filament_detect,omitempty"`
 }
 
 type gcodeMoveReport struct {

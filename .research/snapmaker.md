@@ -607,15 +607,27 @@ Fixture with the full Moonraker shape (`parser_test.go:190-206`) — note `event
 - `led` — deliberately excluded. `K-103` research: *"`snapmaker.go:382-383` — `fetchQueryStatus()`
   calls `GET /printer/objects/query?print_stats&virtual_sdcard&gcode_move`. Only three objects
   queried — `led` is NOT included."* Live-confirmed useless anyway (§5.2).
-- `toolhead` — `.fleet/research-notes.md:52` notes *"`GET /printer/objects/query?toolhead`
-  returns live position `[x,y,z,e]`"*, but the code reads position from `gcode_move` instead.
-- `filament_feed`, `filament_detect` — **not queried, not parsed, zero implementation.**
-  Fully specified in `.fleet/research-notes.md:177-226` (see §6.3) but nothing in
-  `internal/printers/snapmaker/` references them (grep for `filament|RFID|FEED_AUTO` in the
-  package returns only test fixtures and comments). `PrinterStatus.AMSUnits`/`ActiveTrayID`
-  (`interface.go:56-63`) are Bambu-only; `ActiveTrayID` is left at its zero value `0` for
-  Snapmaker (documented as `-1 when unknown or not applicable`, `interface.go:60-62`) — a
-  small vendor-leak bug: `0` means "AMS 0 tray 0" to the frontend, not "unknown".
+- `toolhead` — queried since KAN-109, but only for one field: `toolhead.extruder` names the
+  active toolhead (`"extruder"` = T0, `"extruderN"` = Tn), which is what the toolhead filament
+  panel highlights. Live position is still read from `gcode_move`. Incidentally `toolhead` *does*
+  expose `homed_axes` (`"xyz"` observed) even though `gcode_move` does not — see §5.1.
+- `filament_feed`, `filament_detect` — **queried and parsed since KAN-109**, and the research
+  notes' description of them was wrong in one important way: there is no `filament_feed` object.
+  The Klipper config sections are `[filament_feed left]` and `[filament_feed right]`, so the
+  Moonraker object names contain a **space** and must be percent-encoded in the query
+  (`filament_feed%20left`). Each is keyed by the extruder its channel feeds
+  (`extruder0`/`extruder1` on the left, `extruder2`/`extruder3` on the right) with
+  `module_exist`, `filament_detected`, `disable_auto`, `channel_state`, `channel_error`,
+  `channel_error_state`, `channel_action_state`.
+  Verified shapes, and the correction that **`print_task_config` — not `filament_detect` — is
+  where the loaded spools live** (`filament_detect.info[]` read all-`NONE` on a printer with
+  three loaded spools), are in `docs/printer-protocol-reference.md` §9.7; the states that could
+  not be reached read-only are in `docs/printer-protocol-unverified.md`.
+  Vendor-neutral home for the result: `PrinterStatus.Toolheads` / `ActiveToolhead`
+  (`interface.go`), the sibling of the Bambu-only `AMSUnits`/`ActiveTrayID`.
+  `ActiveTrayID` is still left at its zero value `0` for Snapmaker (documented as
+  `-1 when unknown or not applicable`) — the small vendor leak noted here was never fixed, it
+  just stopped mattering once the U1 got its own field.
 - `output_pin`, `webhooks`, `printer`, `server_info`, `print_stats.total_duration`,
   `filament_used` — never requested/parsed.
 
@@ -1148,15 +1160,21 @@ nozzles dynamically; Bambu currently single-nozzle."*
 | Touchscreen framebuffer exposed at `/screen/snapshot`, interactive at `/screen/` | `snapmaker.go:789-793`; `onboarding.go:1755` |
 | Bambu-first design mandate: *"Bambu is the norm, Snapmaker is the exception"* | `.fleet/notes-archive.md:1297-1301` |
 
-### 6.3 Documented-but-unimplemented Paxx/Klipper surface
+### 6.3 Documented Paxx/Klipper surface — what is implemented now
 
-All of the following is specified in `.fleet/research-notes.md` (K-054/K-055 research) and has
-**zero implementation** in `internal/printers/snapmaker/`:
+Specified in `.fleet/research-notes.md` (K-054/K-055 research). **Status changed with KAN-109**:
+the *read* side of the filament surface is implemented (the four objects are queried on every
+poll, parsed in `internal/printers/snapmaker/filament.go`, and rendered on the U1 card), and the
+shapes below were checked against a live printer rather than only against the notes. What is
+still **zero implementation** is anything that writes: the `FEED_AUTO` load/unload G-code, RFID
+writing (`FILAMENT_DT_QUERY/UPDATE/CLEAR`), and runout handling via
+`filament_motion_sensor`/`filament_entangle_detect`.
 
 - **Filament feed architecture** (`research-notes.md:179-183`): *"4 toolheads, 2 feeder modules
   (left/right), 2 channels each. Left feeder → channels 0,1 → extruders T0,T1. Right feeder →
   channels 2,3 → extruders T2,T3. Motorized DC feeders with RFID recognition (FM175XX reader).
-  Klipper config sections: `[filament_feed left]`, `[filament_feed right]`."*
+  Klipper config sections: `[filament_feed left]`, `[filament_feed right]`."* — confirmed live,
+  including the space in the object names.
 - **Load/unload G-code** (`:185-198`):
 
   ```
@@ -1171,11 +1189,20 @@ All of the following is specified in `.fleet/research-notes.md` (K-054/K-055 res
   ```
   *"Internally executes: prepare → home X/Y → pick toolhead (T<n>) → feed to nozzle → heat →
   extrude/purge → flush → finish"* (`:190`).
-- **RFID / filament-detect objects** (`:200-212`): `GET /printer/objects/query?filament_feed`
-  → per-extruder `channel_state` (`load_finish`, `wait_insert`, `load_feeding`, …),
-  `channel_error` (`ok`, `no_filament`, `timeout`, …), `filament_detected`, `disable_auto`;
+- **RFID / filament-detect objects** (`:200-212`): ~~`GET /printer/objects/query?filament_feed`
+  → per-extruder `channel_state` …~~ **implemented and live-verified by KAN-109**, with two
+  corrections to the note above it: the objects are `filament_feed left` and `filament_feed
+  right` (space in the name, percent-encode it), each keyed by `extruderN`; and
+  `filament_detect` is *not* where the loaded spools are — it is the raw RFID read and was
+  observed all-`NONE` on a printer with three loaded channels. The spool data the app itself
+  uses is `print_task_config`: four-element parallel arrays `filament_vendor` / `filament_type`
+  / `filament_sub_type` / `filament_color` (ARGB int) / `filament_color_rgba` (RRGGBBAA string)
+  / `filament_exist` / `filament_official` / `filament_color_multi`. Full verified shapes:
+  `docs/printer-protocol-reference.md` §9.7.
   `GET /printer/objects/query?filament_detect` → per-channel `MAIN_TYPE` (PLA/PETG/ABS/…),
-  `SUB_TYPE`, `ARGB_COLOR`, `HOTEND_MIN_TEMP`, `HOTEND_MAX_TEMP`, `BED_TEMP`, `VENDOR`, `OFFICIAL`.
+  `SUB_TYPE`, `ARGB_COLOR`, `HOTEND_MIN_TEMP`, `HOTEND_MAX_TEMP`, `BED_TEMP`, `VENDOR`, `OFFICIAL`
+  — all present as documented, all unpopulated in practice; `LENGTH`/`WEIGHT` (the only
+  remaining-filament candidates) were `0`.
 - `channel_state` state machine (`:214-218`) and error codes (`:220-222`):
   `ok`, `no_filament`, `residual_filament`, `motor_speed`, `wheel_speed`, `timeout`, `move`,
   `move_home`, `move_switch`, `move_extrude`, `custom_gcode`, `heat`.

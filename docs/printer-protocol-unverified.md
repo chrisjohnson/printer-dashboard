@@ -250,3 +250,92 @@ sends no access code at all, so if enforcement exists the socket handshake fails
 ### Which endpoints can return HTTP 200 with an embedded error?
 
 Confirmed on the G-code path only. Pause, resume, cancel and the object query have not been audited.
+
+### Which `channel_state` values appear during a load or unload?
+
+Only three were ever observed on a live U1, because only the settled states are
+reachable without touching the machine: `load_finish` (loaded), `wait_insert`
+and `unload_finish` (empty). The documented intermediate states —
+`preload_prepare`, `preload_feeding`, `preload_finish`, `load_prepare`,
+`load_homing`, `load_picking`, `load_feeding`, `load_heating`, `load_extruding`,
+`load_flushing`, `unload_prepare`, `unload_fail` — come from the Snapmaker
+Klipper fork's source, not from measurement.
+
+**Why it matters:** the dashboard renders "Loading…" for a channel state that
+contains any of `feeding` / `prepare` / `homing` / `picking` / `heating` /
+`extruding` / `flushing`. If the real state names share no substring with those,
+a mid-load channel silently renders as empty instead.
+
+**Test:** watch `GET /printer/objects/query?filament_feed%20left` while a load
+is started from the printer's own app or touchscreen (never from the dashboard),
+and record every distinct `channel_state` and `channel_action_state`.
+
+### Does `module_exist: false` ever appear, and what else does that channel say then?
+
+Both feeder modules reported `module_exist: true` in every observation. The
+behaviour of a channel whose feeder box is absent — whether `filament_detected`
+goes stale, whether `channel_state` keeps its last value — is unknown.
+
+**Why it matters:** the driver clears `Loaded` and the colour when
+`module_exist` is false, on the assumption that a channel in a box that is not
+plugged in cannot hold filament. If the firmware instead leaves the old spool
+data in place, that assumption is what makes the panel wrong.
+
+**Test:** power off the printer, remove one feeder module, query both
+`filament_feed` objects again, and compare against the pre-removal response.
+
+### Do any `channel_error` values other than `ok` occur in practice?
+
+Every observed channel — loaded and empty — reported `channel_error: "ok"` and
+`channel_error_state: "none"`. The documented code list (`no_filament`,
+`residual_filament`, `motor_speed`, `wheel_speed`, `timeout`, `move`,
+`move_home`, `move_switch`, `move_extrude`, `custom_gcode`, `heat`) has never
+been seen, so the shape of an errored channel is inferred from the field names.
+
+**Why it matters:** the panel shows `Error: <code>` verbatim, which is the safe
+choice when the codes' triggers are undocumented — but it has never been checked
+that an error coexists sensibly with `filament_exist: true`, or that the code
+clears when the condition does.
+
+**Test:** reproduce one benign case (an empty channel asked to load) and read
+`filament_feed` while it fails.
+
+### Does `filament_detect` ever populate `LENGTH` / `WEIGHT`?
+
+`filament_detect.info[]` read all-`NONE` with `LENGTH: 0` and `WEIGHT: 0` on a
+printer with three loaded spools, so the RFID card contents may simply never be
+mirrored into that object by this firmware. Whether a genuine Snapmaker spool
+puts a remaining length there is unknown.
+
+**Why it matters:** it is the only candidate source for a remaining-filament
+figure on the U1, which is the one thing the AMS panel shows that the toolhead
+panel cannot.
+
+**Test:** read `filament_detect` immediately after seating a new official
+Snapmaker spool, before and after printing a few metres off it.
+
+### What does an unrecognised (non-RFID) spool look like on the wire?
+
+A third-party spool was observed described in full (`Polymaker` / `PETG` /
+`PolyLite`) in `print_task_config` — but that is what the app was *told*, not
+what the reader saw, and there is no flag distinguishing the two. A channel with
+`filament_exist: true` and `filament_type: "NONE"` is the expected shape for a
+loaded spool nobody identified; it has not been observed.
+
+**Why it matters:** the driver renders that case as a loaded slot with an
+"Unknown" material and no colour swatch. If the firmware instead leaves the
+previous spool's type in place, an unidentified spool would be shown as the
+wrong material.
+
+**Test:** load an untagged piece of filament and diff `print_task_config`
+before and after.
+
+### Is a real white spool distinguishable from the "no colour" sentinel?
+
+An empty channel reports `filament_color_rgba: "FFFFFFFF"` with
+`filament_exist: false`. A loaded channel reporting the same value is ambiguous,
+and nothing observed resolves it; the driver treats `FFFFFFFF` as "no colour" in
+both cases, so a genuinely white spool shows as colour-unknown.
+
+**Test:** seat a white official spool and check whether the app's own UI reports
+white, and what `filament_color` / `filament_color_rgba` say.

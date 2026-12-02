@@ -1902,3 +1902,194 @@ func TestHandleStatusReport_HealthyReportClearsStaleInitialError(t *testing.T) {
 		t.Errorf("ErrorMsg = %q; want empty once a healthy state is reported", s.ErrorMsg)
 	}
 }
+
+// ---------------------------------------------------------------------------
+// Per-toolhead filament channels (U1) in the cached status
+// ---------------------------------------------------------------------------
+
+func TestHandleQueryReport_ToolheadsPopulated(t *testing.T) {
+	p := New(config.PrinterDef{ID: "test", Name: "Test"})
+	seedLiveStatus(p)
+
+	p.handleQueryReport(queryResponseOf(t, liveFilamentResponse))
+
+	s := p.Status()
+	if len(s.Toolheads) != 4 {
+		t.Fatalf("got %d toolheads; want 4", len(s.Toolheads))
+	}
+	if s.ActiveToolhead != 1 {
+		t.Errorf("ActiveToolhead = %d; want 1", s.ActiveToolhead)
+	}
+	if s.Toolheads[0].Material != "PLA" || s.Toolheads[0].Color != "E72F1DFF" || !s.Toolheads[0].Loaded {
+		t.Errorf("T0 = %+v; want loaded PLA in E72F1DFF", s.Toolheads[0])
+	}
+	if s.Toolheads[2].Loaded || s.Toolheads[2].Channel != "wait_insert" {
+		t.Errorf("T2 = %+v; want an empty wait_insert channel", s.Toolheads[2])
+	}
+
+	// The filament objects ride along with the progress data; they must not
+	// displace anything the primary status source reported.
+	if s.State != "printing" || s.Progress != 0.42 {
+		t.Errorf("progress fields disturbed: state=%q progress=%v", s.State, s.Progress)
+	}
+	if s.BedTemp == nil || *s.BedTemp != 60.0 || s.NozzleTemp == nil || *s.NozzleTemp != 210.0 {
+		t.Error("temperature fields disturbed by a filament-bearing query")
+	}
+}
+
+func TestHandleQueryReport_ToolheadsClearedWhenFilamentObjectsGone(t *testing.T) {
+	p := New(config.PrinterDef{ID: "test", Name: "Test"})
+	seedLiveStatus(p)
+
+	p.handleQueryReport(queryResponseOf(t, liveFilamentResponse))
+	if len(p.Status().Toolheads) != 4 {
+		t.Fatal("setup: expected four toolheads before the clearing query")
+	}
+
+	// A successful query that no longer carries the filament objects — firmware
+	// update, feeder modules removed, or a Moonraker that rejects the unknown
+	// names — has to clear the panel rather than pin the last spools to it.
+	p.handleQueryReport(queryResponseOf(t,
+		`{"result":{"status":{"print_stats":{"state":"standby"},"virtual_sdcard":{"progress":0.25}}}}`))
+
+	s := p.Status()
+	if s.Toolheads == nil {
+		t.Fatal("Toolheads = nil; must be an empty non-nil slice so it serializes as [] and can clear the browser cache")
+	}
+	if len(s.Toolheads) != 0 {
+		t.Errorf("Toolheads = %+v; want empty", s.Toolheads)
+	}
+	if s.ActiveToolhead != -1 {
+		t.Errorf("ActiveToolhead = %d; want -1 once the printer stopped naming one", s.ActiveToolhead)
+	}
+	// Everything else survives: this is still the same successful poll.
+	if s.State != "printing" || s.BedTemp == nil || *s.BedTemp != 60.0 {
+		t.Error("clearing the filament data must not disturb the rest of the cached status")
+	}
+}
+
+func TestHandleQueryReport_ToolheadsSerializedForTheClient(t *testing.T) {
+	// The whole point of the always-assigned fields: what the browser receives
+	// must carry both keys even when there is nothing to show, because
+	// mergeWithCache() skips absent and null fields alike and would otherwise
+	// keep a stale panel on screen forever.
+	p := New(config.PrinterDef{ID: "test", Name: "Test"})
+	seedLiveStatus(p)
+	p.handleQueryReport(queryResponseOf(t, `{"result":{"status":{}}}`))
+
+	data, err := p.marshalStatus()
+	if err != nil {
+		t.Fatalf("marshalStatus: %v", err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if got, ok := fields["toolheads"]; !ok || string(got) != "[]" {
+		t.Errorf("toolheads = %s (present=%v); want []", string(got), ok)
+	}
+	if got, ok := fields["active_toolhead"]; !ok || string(got) != "-1" {
+		t.Errorf("active_toolhead = %s (present=%v); want -1", string(got), ok)
+	}
+}
+
+func TestFetchQueryStatus_AccessCodeSingleQuestionMark(t *testing.T) {
+	// The object query is the one path whose path already carries a query
+	// string, so it is where buildRequest's separator choice actually matters:
+	// appending "?access_code=" a second time yields a URL Moonraker answers
+	// without any of the objects, and the filament panel silently never fills.
+	var gotURI, gotHeader string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotURI = r.RequestURI
+		gotHeader = r.Header.Get("X-Access-Code")
+		w.WriteHeader(http.StatusOK)
+		fmt.Fprint(w, `{"result":{"status":{}}}`)
+	}))
+	defer ts.Close()
+
+	p := New(config.PrinterDef{ID: "test", Name: "Test", AccessCode: "12345678"})
+	p.testBaseURL = ts.URL
+	p.httpClient = ts.Client()
+
+	if _, err := p.fetchQueryStatus(context.Background()); err != nil {
+		t.Fatalf("fetchQueryStatus: %v", err)
+	}
+	if n := strings.Count(gotURI, "?"); n != 1 {
+		t.Errorf("request URI has %d '?' separators: %s", n, gotURI)
+	}
+	if !strings.Contains(gotURI, "&access_code=12345678") {
+		t.Errorf("access code was not appended with '&': %s", gotURI)
+	}
+	if gotHeader != "12345678" {
+		t.Errorf("X-Access-Code header = %q; want 12345678", gotHeader)
+	}
+	// The filament objects have to survive the encoding round trip, spaces
+	// included — that is the whole reason the query is one request.
+	for _, want := range []string{"print_stats", "gcode_move", "print_task_config", "toolhead", "filament_feed%20left", "filament_feed%20right", "filament_detect"} {
+		if !strings.Contains(gotURI, want) {
+			t.Errorf("query is missing object %q: %s", want, gotURI)
+		}
+	}
+}
+
+func TestFetchQueryStatus_NoAccessCodeKeepsSingleQuestionMark(t *testing.T) {
+	// The common case (no access code configured) must not gain a stray '?',
+	// and the plain /api/printer path must keep using '?' rather than '&'.
+	var queryURI, printerURI string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/printer/objects/query":
+			queryURI = r.RequestURI
+		case "/api/printer":
+			printerURI = r.RequestURI
+		}
+		w.WriteHeader(http.StatusOK)
+		fmt.Fprint(w, `{"result":{"status":{}}}`)
+	}))
+	defer ts.Close()
+
+	p := New(config.PrinterDef{ID: "test", Name: "Test"})
+	p.testBaseURL = ts.URL
+	p.httpClient = ts.Client()
+
+	if _, err := p.fetchQueryStatus(context.Background()); err != nil {
+		t.Fatalf("fetchQueryStatus: %v", err)
+	}
+	if _, err := p.fetchStatus(context.Background()); err != nil {
+		t.Fatalf("fetchStatus: %v", err)
+	}
+	if strings.Count(queryURI, "?") != 1 {
+		t.Errorf("query URI has the wrong number of separators: %s", queryURI)
+	}
+	if strings.Contains(queryURI, "access_code") {
+		t.Errorf("access code sent when none is configured: %s", queryURI)
+	}
+	if !strings.HasPrefix(printerURI, "/api/printer") || strings.Contains(printerURI, "&") {
+		t.Errorf("status URI unexpected: %s", printerURI)
+	}
+}
+
+func TestBuildURL_ToolheadQueryAccessCodeSeparator(t *testing.T) {
+	tests := []struct {
+		name, path, code, want string
+	}{
+		{"no code, no query", "/api/printer", "", "http://h/api/printer"},
+		{"code, no query", "/api/printer", "1234", "http://h/api/printer?access_code=1234"},
+		{"code, existing query", "/printer/objects/query?a&b", "1234", "http://h/printer/objects/query?a&b&access_code=1234"},
+		{"no code, existing query", "/printer/objects/query?a&b", "", "http://h/printer/objects/query?a&b"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := buildURL("http://h", tc.path, tc.code); got != tc.want {
+				t.Errorf("buildURL() = %s; want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestNewPrinter_ActiveToolheadUnknown(t *testing.T) {
+	p := New(config.PrinterDef{ID: "test", Name: "Test"})
+	if got := p.Status().ActiveToolhead; got != -1 {
+		t.Errorf("fresh status ActiveToolhead = %d; want -1 (0 would highlight T0 with no data)", got)
+	}
+}

@@ -11,6 +11,9 @@ A self-hosted web dashboard for monitoring and controlling multiple 3D printers 
 ## Features
 
 - Real-time printer status (progress, temperatures, layers)
+- Filament at a glance: Bambu AMS trays, and one slot per Snapmaker U1 toolhead (T0-T3) showing
+  that channel's colour and material with the active toolhead highlighted — display only, the
+  dashboard never loads or unloads filament
 - Pause / Resume / Cancel / Skip Object
 - Built-in and external camera feeds
 - Job completion and error notifications

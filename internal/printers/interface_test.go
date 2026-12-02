@@ -95,3 +95,48 @@ func TestPrinterStatusHMSExplicitClearNotSerialized(t *testing.T) {
 		t.Errorf("HMSExplicitClear leaked into JSON: %s", data)
 	}
 }
+
+// TestPrinterStatusAlwaysSerializesToolheadFields locks in the same contract for
+// the U1's per-toolhead filament panel.
+//
+// The panel is cleared, not appended to: when a spool is unloaded the driver
+// re-sends an empty list, and mergeWithCache() only lets a field that is present
+// and non-null override the cached copy. `omitempty` on either key would make
+// "nothing loaded any more" invisible on the wire and leave the last spools
+// painted on the card — the HMS resurrection bug (see the test above) with
+// filament instead of faults.
+func TestPrinterStatusAlwaysSerializesToolheadFields(t *testing.T) {
+	data, err := json.Marshal(PrinterStatus{ID: "u1-1"})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	for _, key := range []string{"toolheads", "active_toolhead"} {
+		if _, ok := fields[key]; !ok {
+			t.Errorf("%s absent from %s; both keys must always be present so the browser "+
+				"merge can clear a panel the printer has emptied", key, data)
+		}
+	}
+
+	data, err = json.Marshal(PrinterStatus{
+		ID:             "u1-1",
+		Toolheads:      []ToolheadFilament{{Index: 0, Material: "PLA", Color: "E72F1DFF", Loaded: true}},
+		ActiveToolhead: 0,
+	})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var back PrinterStatus
+	if err := json.Unmarshal(data, &back); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(back.Toolheads) != 1 || back.Toolheads[0].Color != "E72F1DFF" || !back.Toolheads[0].Loaded {
+		t.Errorf("Toolheads = %+v; want the loaded PLA slot back", back.Toolheads)
+	}
+	if back.ActiveToolhead != 0 {
+		t.Errorf("ActiveToolhead = %d; want 0", back.ActiveToolhead)
+	}
+}
