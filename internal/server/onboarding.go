@@ -1228,8 +1228,12 @@ const indexDashboardTemplate = `<!DOCTYPE html>
     .bottom-sections { display: flex; flex-direction: column; gap: 8px; margin-top: auto; }
 
     /* AMS (Automatic Material System) section */
-    .ams-section { display: flex; flex-direction: column; gap: 6px; margin: 0; }
-    .ams-section .ams-label {
+    /* .toolhead-section is the Snapmaker U1 sibling: four feeder channels,
+       one per toolhead, rendered with the very same tray/slot classes below so
+       the two printers' filament panels look like one feature. It gets its own
+       class only so the DOM can tell them apart — never for styling. */
+    .ams-section, .toolhead-section { display: flex; flex-direction: column; gap: 6px; margin: 0; }
+    .ams-section .ams-label, .toolhead-section .ams-label {
       font-size: 0.75rem; color: var(--text-subtle); font-weight: 600;
       display: flex; align-items: center; gap: 6px;
     }
@@ -1262,6 +1266,21 @@ const indexDashboardTemplate = `<!DOCTYPE html>
     .ams-tray-info { display: flex; flex-direction: column; align-items: center; width: 100%; overflow: hidden; }
     .ams-tray-type { font-size: 0.5625rem; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; width: 100%; text-align: center; }
     .ams-tray-remaining { font-size: 0.5625rem; color: var(--text-subtle); white-space: nowrap; }
+    /* Per-slot caption above the swatch. AMS slots do not need one (they are
+       positional inside "Unit 0"), but a toolhead slot is referred to by name
+       — T0..T3 — and the name has to be on the slot it names. */
+    .ams-tray-id {
+      font-size: 0.5625rem; font-weight: 700; color: var(--text-muted);
+      line-height: 1;
+    }
+    /* A channel mid-load is neither loaded nor empty, and dimming it like an
+       empty slot would read as "nothing here" while the feeder is running. */
+    .ams-tray.loading { opacity: 0.85; }
+    /* A channel reporting a feeder error keeps its swatch — the filament is
+       physically there — but says so in the slot's own border, the same accent
+       weight the active highlight uses, since both mean "look at this one". */
+    .ams-tray.error { border-color: var(--danger); }
+    .ams-tray-remaining.error { color: var(--danger); }
     /* Z-axis jog confirmation modal — mirrors .skip-modal exactly (same
        fixed-overlay-plus-centered-card structure) since both are "confirm a
        physically consequential action" dialogs. Kept as a visually distinct
@@ -1370,6 +1389,10 @@ const indexDashboardTemplate = `<!DOCTYPE html>
       <div class="job-meta">&nbsp;</div>
       <div class="bottom-sections">
         <div class="ams-section" style="display:none;"></div>
+        <!-- Same placeholder shape renderCard() emits for a printer with no
+             filament channels, so a card that is still loading and one that has
+             landed agree on what updateCard() can find. -->
+        <div class="toolhead-section" style="display:none;"></div>
         <details class="move-section-collapsible">
           <summary class="move-section-summary">Movement Controls</summary>
           <div class="move-section" id="move-section-skeleton">
@@ -1816,6 +1839,25 @@ const indexDashboardTemplate = `<!DOCTYPE html>
         } else {
           // No AMS data — hide the section
           amsEl.style.display = 'none';
+        }
+      }
+
+      // 8d. Toolhead filament section (Snapmaker U1) — same shared-helper
+      // precedent as 8c, via toolheadHtml(), so neither path can drift.
+      // Replaced by outerHTML rather than filled by innerHTML so the card ends
+      // up holding exactly the markup renderCard() would have produced for this
+      // status — one .toolhead-section, no nested duplicate — which is what
+      // makes the render/update agreement case in the Playwright suite mean
+      // something. Hiding (not removing) the empty case keeps an element for
+      // the next update to fill in, so a spool that appears later shows up
+      // without a full card re-render.
+      var thEl = card.querySelector('.toolhead-section');
+      if (thEl) {
+        var thHtml = toolheadHtml(p);
+        if (thHtml) {
+          thEl.outerHTML = thHtml;
+        } else {
+          thEl.style.display = 'none';
         }
       }
 
@@ -2269,6 +2311,85 @@ const indexDashboardTemplate = `<!DOCTYPE html>
       return html;
     }
 
+    // U1 toolhead filament section HTML — the Snapmaker sibling of amsHtml()
+    // above. A sibling rather than a variant because the grouping genuinely
+    // differs: the U1 has one feeder channel per toolhead, not AMS units of
+    // four trays, so there is no unit tier to render. Every visual piece
+    // (grid, tray, swatch, empty styling, active highlight) is the same CSS.
+    //
+    // Like amsHtml(), this is one shared helper used by both renderCard() and
+    // updateCard() so the two paths cannot drift (see K-053), and it returns an
+    // empty string when the printer reported no channels at all.
+    //
+    // The channel-state test is a substring match, not a table of exact values:
+    // the vendor's feeder state machine is only partly documented, and what a
+    // live U1 was actually observed to report is load_finish / wait_insert /
+    // unload_finish. Anything unrecognised falls through to the plain
+    // loaded/empty rendering instead of being guessed at.
+    function toolheadHtml(p) {
+      var heads = p.toolheads || [];
+      if (!heads.length) { return ''; }
+      var active = (typeof p.active_toolhead === 'number') ? p.active_toolhead : -1;
+      var loadingRe = /(feeding|prepare|homing|picking|heating|extruding|flushing)/i;
+      var colorRe = /^[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/;
+
+      var html = '<div class="toolhead-section" data-toolheads>' +
+        '<div class="ams-label">Toolheads</div>' +
+        '<div class="ams-unit"><div class="ams-tray-grid">';
+
+      // Always four slots: T0-T3 exist on this machine whether or not the
+      // printer had anything to say about each one, and a slot the driver never
+      // filled is an empty channel, not a missing one.
+      for (var i = 0; i < 4; i++) {
+        var t = null;
+        for (var j = 0; j < heads.length; j++) { if (heads[j].index === i) { t = heads[j]; break; } }
+
+        var loading = !!(t && t.channel && loadingRe.test(t.channel));
+        var errored = !!(t && t.error);
+        var empty = !t || (!t.loaded && !loading && !errored);
+
+        var cls = 'ams-tray';
+        if (t && active === i) cls += ' active';
+        if (empty) cls += ' empty';
+        else if (errored) cls += ' error';
+        else if (loading) cls += ' loading';
+
+        html += '<div class="' + cls + '" data-toolhead="' + i + '">' +
+          '<div class="ams-tray-id">T' + i + '</div>';
+
+        if (empty) {
+          // Same treatment as an empty AMS tray: the checkerboard swatch and a
+          // dimmed slot, so the channels that do have filament read first.
+          html += '<div class="ams-color empty"></div>' +
+            '<div class="ams-tray-info"><div class="ams-tray-type">Empty</div></div>';
+        } else {
+          // The driver normalises colours to 6-or-8 hex digits; re-checking here
+          // keeps a hand-pushed status from smuggling markup into a style
+          // attribute, which is the same reason the swatch is not built by
+          // string-concatenating the raw value.
+          var raw = t.color ? String(t.color).replace(/^#/, '') : '';
+          var colorHex = colorRe.test(raw) ? '#' + raw : '';
+          var colorClass = colorHex ? 'ams-color' : 'ams-color empty';
+          // A loaded channel whose material the RFID tag did not name is still a
+          // loaded channel — say "Unknown", not "Empty".
+          var name = loading ? 'Loading…'
+            : (t.material ? escapeHtml(t.material) : (t.loaded ? 'Unknown' : 'Empty'));
+          var sub = errored
+            ? '<div class="ams-tray-remaining error" title="' + escapeHtml(t.channel || '') + '">Error: ' + escapeHtml(t.error) + '</div>'
+            : (!loading && t.sub_type ? '<div class="ams-tray-remaining">' + escapeHtml(t.sub_type) + '</div>' : '');
+          html += '<div class="' + colorClass + '"' + (colorHex ? ' style="background-color:' + colorHex + ';">' : '>') + '</div>' +
+            '<div class="ams-tray-info">' +
+            '<div class="ams-tray-type">' + name + '</div>' + sub +
+            '</div>';
+        }
+        html += '</div>'; // close ams-tray
+      }
+
+      html += '</div></div>'; // close ams-tray-grid, ams-unit
+      html += '</div>'; // close toolhead-section
+      return html;
+    }
+
     // The "out of sync" line: when the dashboard last actually heard from the
     // printer, plus the transport error that ended it. Rendered whenever the
     // server flags a status stale — the readings on the card are real, they
@@ -2611,6 +2732,11 @@ const indexDashboardTemplate = `<!DOCTYPE html>
         // lets updateCard() find/replace it directly.
         '<div class="bottom-sections">' +
         amsHtml(p) +
+        // Toolhead filament section (U1) — like the AMS block above it, always
+        // present in the DOM, as a hidden placeholder when this printer has no
+        // channels to show, so renderCard() and updateCard() agree on the
+        // card's shape and updateCard() always has an element to fill in.
+        (toolheadHtml(p) || '<div class="toolhead-section" style="display:none;"></div>') +
         '<details class="move-section-collapsible">' +
         '<summary class="move-section-summary">Movement Controls</summary>' +
         moveSectionHtml(p) +

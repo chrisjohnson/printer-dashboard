@@ -71,6 +71,14 @@ const STATUS = {
 // An empty job: no filename, no progress, homed. The frontend's movement pad
 // is enabled for an idle printer, and the tests that need "unhomed" or a live
 // print inject those states through updateCard() themselves.
+//
+// The filament objects below (print_task_config, toolhead, the two
+// filament_feed modules, filament_detect) carry the U1's per-toolhead spool
+// data. Their *shape* is what a live U1 answers — four-element parallel arrays
+// in print_task_config, per-extruder sub-objects in each filament_feed module,
+// `toolhead.extruder` naming the active toolhead — and their *values* are
+// invented here: two loaded channels (T0 PLA, T1 PETG) and two empty ones
+// (T2, T3), with T0 active. Nothing in this file identifies a real machine.
 const QUERY = {
   result: {
     status: {
@@ -87,6 +95,80 @@ const QUERY = {
         homed_axes: 'xyz',
         position: [0, 0, 0, 0],
         homing_origin: [0, 0, 0],
+      },
+      // Per-channel spool data, as four parallel arrays indexed by toolhead.
+      // filament_color holds the ARGB integer and filament_color_rgba the same
+      // colour as RRGGBBAA hex; the driver prefers the string and falls back to
+      // converting the integer. "NONE" / FFFFFFFF / exist:false is what an
+      // empty channel looks like.
+      print_task_config: {
+        filament_vendor: ['Stubmaker', 'Stubmaker', 'NONE', 'NONE'],
+        filament_type: ['PLA', 'PETG', 'NONE', 'NONE'],
+        filament_sub_type: ['StubSpeed', 'StubHF', 'NONE', 'NONE'],
+        filament_color: [4281558732, 4278233727, 4294967295, 4294967295],
+        filament_color_rgba: ['3366CCFF', '00AA7FFF', 'FFFFFFFF', 'FFFFFFFF'],
+        filament_exist: [true, true, false, false],
+        filament_official: [false, false, false, false],
+      },
+      // Which toolhead the printer is using: Klipper names tool 0 plain
+      // "extruder", so the driver maps both spellings to index 0.
+      toolhead: { extruder: 'extruder0' },
+      // Two feeder modules, two channels each. The space in the object name is
+      // real (it is the Klipper config section name, `[filament_feed left]`).
+      'filament_feed left': {
+        extruder0: {
+          module_exist: true,
+          filament_detected: true,
+          disable_auto: false,
+          channel_state: 'load_finish',
+          channel_error: 'ok',
+          channel_error_state: 'none',
+          channel_action_state: 'load_finish',
+        },
+        extruder1: {
+          module_exist: true,
+          filament_detected: true,
+          disable_auto: false,
+          channel_state: 'load_finish',
+          channel_error: 'ok',
+          channel_error_state: 'none',
+          channel_action_state: 'load_finish',
+        },
+      },
+      'filament_feed right': {
+        extruder2: {
+          module_exist: true,
+          filament_detected: false,
+          disable_auto: false,
+          channel_state: 'wait_insert',
+          channel_error: 'ok',
+          channel_error_state: 'none',
+          channel_action_state: 'unload_finish',
+        },
+        extruder3: {
+          module_exist: true,
+          filament_detected: false,
+          disable_auto: false,
+          channel_state: 'wait_insert',
+          channel_error: 'ok',
+          channel_error_state: 'none',
+          channel_action_state: 'unload_finish',
+        },
+      },
+      // The raw RFID read. Observed all-NONE on a live printer that had three
+      // loaded spools — the loaded data comes from print_task_config, so the
+      // stub matches that reality rather than pretending the card is readable.
+      filament_detect: {
+        info: [0, 1, 2, 3].map(() => ({
+          VENDOR: 'NONE',
+          MANUFACTURER: 'NONE',
+          MAIN_TYPE: 'NONE',
+          SUB_TYPE: 'NONE',
+          ARGB_COLOR: 4294967295,
+          OFFICIAL: false,
+          LENGTH: 0,
+          WEIGHT: 0,
+        })),
       },
     },
   },

@@ -202,6 +202,69 @@ type PrinterStatus struct {
 	// with AMS. Encoded as (ams_id * 4) + tray_id. 254 = external spool,
 	// 255 = none. -1 when unknown or not applicable.
 	ActiveTrayID int `json:"active_tray_id"`
+	// Toolheads is the per-toolhead filament channel for a printer that feeds
+	// each toolhead from its own spool — today the Snapmaker U1's four motorised
+	// feeder channels. It is the printer-agnostic sibling of AMSUnits: same
+	// "what is loaded, in what colour, which one is in use" question, different
+	// vendor vocabulary, and one entry per toolhead instead of per AMS tray.
+	//
+	// Empty (not nil) for a printer with no such channel, and always serialized:
+	// the browser merges each WebSocket push over its cached status and lets only
+	// a present, non-null field override (see mergeWithCache() in
+	// server/onboarding.go), so an omitted or null key would leave a spool the
+	// printer has since unloaded on screen forever. Same contract, and the same
+	// history, as HMSErrors and AMSUnits above.
+	Toolheads []ToolheadFilament `json:"toolheads"`
+	// ActiveToolhead indexes into Toolheads for the toolhead the printer is
+	// currently using, so the UI can highlight it. -1 when unknown or not
+	// applicable (every Bambu status sends -1). Always serialized for the same
+	// reason as Toolheads: a toolhead change has to be able to clear the old
+	// highlight.
+	ActiveToolhead int `json:"active_toolhead"`
+}
+
+// ToolheadFilament describes the filament channel of one toolhead on a printer
+// that dedicates a feeder channel to each toolhead (Snapmaker U1: T0-T3, each
+// with its own motorised feeder and RFID reader).
+//
+// Deliberately vendor-free: the Snapmaker driver translates Moonraker's
+// print_task_config / filament_feed vocabulary into this shape so the frontend
+// renders it with the same markup it uses for a Bambu AMS tray.
+type ToolheadFilament struct {
+	// Index is the toolhead number, 0-3 on the U1, and what the UI labels the
+	// slot with ("T0").
+	Index int `json:"index"`
+	// Material is the filament type read from the spool (e.g. "PLA", "PETG").
+	// Empty when the channel has no readable material information — an empty
+	// slot, or a non-RFID spool the reader could not identify.
+	Material string `json:"material"`
+	// SubType is the vendor's product line within Material (a more specific
+	// name than the bare material, e.g. a high-speed variant of PLA). Empty
+	// when unknown.
+	SubType string `json:"sub_type"`
+	// Vendor is who made the filament — the printer's own brand or a third
+	// party's, exactly as the app was told. Empty when unknown.
+	Vendor string `json:"vendor"`
+	// Color is the filament colour as 8 hex digits, RRGGBBAA — the same
+	// convention FilamentSlot.Color uses so one CSS rule styles both swatches.
+	// Empty means no colour is known: an empty channel, or a spool whose tag
+	// carries no colour.
+	Color string `json:"color"`
+	// Loaded reports the printer's belief that filament is present in this
+	// channel and ready to print.
+	Loaded bool `json:"loaded"`
+	// Channel is the driver's raw channel-state string for this toolhead
+	// (e.g. "load_finish", "wait_insert", "load_feeding"). It is kept verbatim
+	// rather than normalised because the vendor's state machine is only partly
+	// documented — the UI classifies what it recognises and shows the raw value
+	// for anything else instead of guessing. Empty when the printer did not say.
+	Channel string `json:"channel"`
+	// Error is the channel's error code when it is not the healthy value ("ok"),
+	// e.g. "no_filament" or "residual_filament". Empty means no error reported.
+	// Like Channel it is passed through verbatim: the codes are documented but
+	// their triggers are not, so the UI names the code rather than inventing a
+	// explanation for it.
+	Error string `json:"error"`
 }
 
 // AMSUnit represents one AMS (Automatic Material System) unit on a Bambu printer.

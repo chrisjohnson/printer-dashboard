@@ -1554,3 +1554,204 @@ test.describe('HMS dismissal', () => {
     await expect(page.locator('#printer-zz-hms .hms-row[data-advisory-source]')).toHaveCount(1);
   });
 });
+
+// ---------------------------------------------------------------------------
+// KAN-109 — U1 toolhead filament panel
+//
+// The Snapmaker U1 feeds each of its four toolheads from its own motorised
+// channel, and the dashboard now shows that with the same visual language as a
+// Bambu AMS panel: one slot per toolhead, colour swatch, material, empty
+// styling, active highlight. The stub U1 (tests/stub/snapmaker.js) answers
+// /printer/objects/query with the object shapes a live U1 was observed to
+// return — T0 PLA (3366CCFF) and T1 PETG (00AA7FFF) loaded, T2/T3 empty, T0
+// active — so these specs run against the real driver parse path, not a
+// hand-written status, except where a spec deliberately injects one.
+// ---------------------------------------------------------------------------
+test.describe('U1 toolheads', () => {
+  const slot = (page: Page, i: number) =>
+    page.locator(`#printer-u1 [data-toolhead="${i}"]`);
+
+  // The panel only appears once the driver's query poll has filled the status,
+  // so every spec here waits for the four channels rather than racing them.
+  const waitForPanel = async (page: Page) => {
+    await page.goto('/');
+    await waitForFleet(page);
+    await page.waitForFunction(() => {
+      const heads = (window as any)._printerCache['u1']?.toolheads;
+      return Array.isArray(heads) && heads.length === 4;
+    });
+    await expect(page.locator('#printer-u1 .toolhead-section')).toBeVisible();
+  };
+
+  test('loaded channels show their colour swatch and material', async ({
+    page,
+  }) => {
+    await waitForPanel(page);
+
+    const section = page.locator('#printer-u1 .toolhead-section');
+    // Exactly one section: updateCard() replaces it wholesale rather than
+    // filling it, so live updates cannot stack duplicates.
+    await expect(section).toHaveCount(1);
+    await expect(section.locator('.ams-label')).toHaveText('Toolheads');
+    // Four slots, labelled T0-T3 — toolheads, not "AMS unit" slots.
+    await expect(section.locator('.ams-tray')).toHaveCount(4);
+    for (let i = 0; i < 4; i++) {
+      await expect(slot(page, i).locator('.ams-tray-id')).toHaveText(`T${i}`);
+    }
+
+    await expect(slot(page, 0).locator('.ams-color')).toHaveAttribute(
+      'style',
+      /background-color:\s*#3366CCFF/,
+    );
+    await expect(slot(page, 0).locator('.ams-tray-type')).toHaveText('PLA');
+    await expect(slot(page, 0).locator('.ams-tray-remaining')).toHaveText(
+      'StubSpeed',
+    );
+
+    await expect(slot(page, 1).locator('.ams-color')).toHaveAttribute(
+      'style',
+      /background-color:\s*#00AA7FFF/,
+    );
+    await expect(slot(page, 1).locator('.ams-tray-type')).toHaveText('PETG');
+
+    // A loaded slot is not dimmed the way an empty one is.
+    await expect(slot(page, 0)).not.toHaveClass(/empty/);
+    await expect(slot(page, 1)).not.toHaveClass(/empty/);
+  });
+
+  test('empty channels are styled as empty', async ({ page }) => {
+    await waitForPanel(page);
+
+    for (const i of [2, 3]) {
+      await expect(slot(page, i)).toHaveClass(/empty/);
+      await expect(slot(page, i).locator('.ams-tray-type')).toHaveText('Empty');
+      // The checkerboard swatch, not a colour: the printer reported FFFFFFFF,
+      // which is its "no colour" sentinel and not a white spool.
+      await expect(slot(page, i).locator('.ams-color')).toHaveClass(/empty/);
+      await expect(slot(page, i).locator('.ams-color')).not.toHaveAttribute(
+        'style',
+        /background-color/,
+      );
+    }
+  });
+
+  test('the active toolhead is the one the printer names', async ({ page }) => {
+    await waitForPanel(page);
+
+    // Cross-checked against the API rather than hard-coded: the highlight has to
+    // follow toolhead.extruder through the driver, and the stub says extruder0.
+    const body: any = await (await page.request.get('/api/printers')).json();
+    const u1 = body.printers.find((p: any) => p.id === 'u1');
+    expect(u1.active_toolhead).toBe(0);
+
+    await expect(slot(page, 0)).toHaveClass(/active/);
+    for (const i of [1, 2, 3]) {
+      await expect(slot(page, i)).not.toHaveClass(/active/);
+    }
+  });
+
+  test('a printer with no filament channels shows no panel', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    await waitForFleet(page);
+    // The placeholder is in the DOM (so updateCard() always has something to
+    // fill) but stays hidden: the Bambu cards must not change.
+    const section = page.locator('#printer-p1s .toolhead-section');
+    await expect(section).toHaveCount(1);
+    await expect(section).not.toBeVisible();
+  });
+
+  test('an emptied channel clears on update, and updateCard agrees with renderCard', async ({
+    page,
+  }) => {
+    // Silenced so the driver's 3s poll cannot push the stub's real state back
+    // over the injected one mid-assertion.
+    await silenceWebSocket(page);
+    await waitForPanel(page);
+
+    const both = await page.evaluate(() => {
+      const w = window as any;
+      const heads = JSON.parse(
+        JSON.stringify(w._printerCache['u1'].toolheads),
+      );
+      // T0's spool is taken out and the printer moves to T1.
+      heads[0] = {
+        index: 0,
+        material: '',
+        sub_type: '',
+        vendor: '',
+        color: '',
+        loaded: false,
+        channel: 'wait_insert',
+        error: '',
+      };
+      const merged = w.mergeWithCache({
+        id: 'u1',
+        toolheads: heads,
+        active_toolhead: 1,
+      });
+      w.updateCard(merged);
+      // The same status through the initial-render path: if the two helpers
+      // ever drift, these two strings stop matching (see K-053).
+      const parsed = new DOMParser().parseFromString(
+        w.renderCard(merged),
+        'text/html',
+      );
+      return {
+        rendered:
+          parsed.querySelector('.toolhead-section')?.outerHTML ?? null,
+        live:
+          document.querySelector('#printer-u1 .toolhead-section')
+            ?.outerHTML ?? null,
+      };
+    });
+
+    expect(both.live).not.toBeNull();
+    expect(both.live).toBe(both.rendered);
+
+    // The cleared field actually cleared: mergeWithCache() skips absent and
+    // null fields, so this only works because the driver re-sends the whole
+    // list every poll.
+    await expect(slot(page, 0)).toHaveClass(/empty/);
+    await expect(slot(page, 0).locator('.ams-tray-type')).toHaveText('Empty');
+    await expect(slot(page, 0).locator('.ams-color')).toHaveClass(/empty/);
+    await expect(slot(page, 0)).not.toHaveClass(/active/);
+    await expect(slot(page, 1)).toHaveClass(/active/);
+    await expect(slot(page, 1).locator('.ams-tray-type')).toHaveText('PETG');
+  });
+
+  test('a mid-load channel says Loading and an errored one names its code', async ({
+    page,
+  }) => {
+    await silenceWebSocket(page);
+    await waitForPanel(page);
+
+    await page.evaluate(() => {
+      const w = window as any;
+      const heads = JSON.parse(
+        JSON.stringify(w._printerCache['u1'].toolheads),
+      );
+      // Neither of these states was observable on the live printer without
+      // touching it (loading is forbidden by the ticket), so they are injected
+      // from the documented shapes: an in-progress feeder state, and a feeder
+      // error on a channel with nothing in it.
+      heads[1] = { ...heads[1], loaded: false, color: '', channel: 'load_feeding' };
+      heads[2] = { ...heads[2], loaded: false, channel: 'wait_insert', error: 'no_filament' };
+      w.updateCard(w.mergeWithCache({ id: 'u1', toolheads: heads }));
+    });
+
+    await expect(slot(page, 1)).toHaveClass(/loading/);
+    await expect(slot(page, 1)).not.toHaveClass(/empty/);
+    await expect(slot(page, 1).locator('.ams-tray-type')).toHaveText(
+      'Loading\u2026',
+    );
+
+    await expect(slot(page, 2)).toHaveClass(/error/);
+    await expect(slot(page, 2).locator('.ams-tray-remaining')).toContainText(
+      'no_filament',
+    );
+    // T0 is untouched by all of this and still reads as its loaded spool.
+    await expect(slot(page, 0).locator('.ams-tray-type')).toHaveText('PLA');
+  });
+});

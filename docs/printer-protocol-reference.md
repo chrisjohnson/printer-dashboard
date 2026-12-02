@@ -875,23 +875,125 @@ which will then block movement controls if the UI gates on state.
 **Timeouts in use:** 10 s status and commands, 120 s G-code, 5 s WebSocket handshake, 3 s poll
 interval, 15 s reconnect backoff. No retries are attempted on failure.
 
-### 9.7 Filament system (documented, not verified)
+### 9.7 Filament system (verified against the owner's U1)
+
+Everything in this section was read from the owner's U1 with **read-only**
+`GET /printer/objects/query` calls. No G-code was sent, so the states a load or
+unload passes through are still unverified — they are in
+[`printer-protocol-unverified.md`](printer-protocol-unverified.md). The
+concrete vendor / material / colour strings anywhere in this repo are synthetic
+stand-ins (the fixtures' own values): what was measured is the shape, the key
+names and the sentinel behaviour, and that is what is recorded here.
+
+The dashboard fetches all of it in one request, on the same 3 s poll tick as the
+print-progress objects:
+
+```
+GET /printer/objects/query?print_stats&virtual_sdcard&gcode_move
+      &print_task_config&toolhead&filament_feed%20left&filament_feed%20right&filament_detect
+```
+
+Observed: HTTP 200, ~0.15 s, all eight keys present. The spaces in the
+`filament_feed` names **must** be percent-encoded — they are part of the object
+name (the Klipper config section is `[filament_feed left]`), not a separator.
+An object name Moonraker does not know is answered as a `null` entry under that
+name rather than as an error, so a malformed query fails silently.
+
+#### `print_task_config` — where the loaded spools actually live
+
+Four-element arrays, indexed by toolhead (T0-T3), all in one object. The keys
+and value types below are what the owner's U1 actually returns; the example
+values are the synthetic ones the test fixtures use, not that machine's spools:
+
+| Key | Type | Example value |
+|---|---|---|
+| `filament_vendor` | `[4]string` | `"Stubmaker"`, `"NONE"` |
+| `filament_type` | `[4]string` | `"PLA"`, `"PETG"`, `"NONE"` |
+| `filament_sub_type` | `[4]string` | `"StubSpeed"`, `"StubLite"`, `"NONE"` |
+| `filament_color` | `[4]int` | ARGB integer, e.g. `4281558732` = `0xFF3366CC` |
+| `filament_color_rgba` | `[4]string` | the same colour as `RRGGBBAA`: `"3366CCFF"` |
+| `filament_exist` | `[4]bool` | `true` for a loaded channel |
+| `filament_official` | `[4]bool` | vendor-authentic spool flag |
+| `filament_color_multi` | `[4]object` | `{nums, alpha, mode, colors:[RRGGBB…]}` — multi-colour filaments |
+| `filament_sku`, `filament_spool_id` | `[4]int` | `0` in every observation |
+| `filament_edit`, `filament_soft` | `[4]bool` | app-side flags |
+
+It also carries the print task itself (`extruder_map_table`, `extruders_used`,
+`auto_replenish_filament`, `reprint_info`, …), which the dashboard ignores.
+
+**Use `filament_color_rgba`, not `filament_color`.** Both are the same colour;
+the string is already in the `RRGGBBAA` form the UI uses, and the integer needs
+an ARGB→RGBA rotation (`0xAARRGGBB` → `RRGGBBAA`). An empty channel reports
+`"FFFFFFFF"` / `4294967295` alongside `filament_exist:false` and `"NONE"`
+material — that white is the *no-colour* sentinel, not a white spool, and the
+driver treats it as no colour even on a loaded channel, because nothing
+observed distinguishes the two cases.
+
+#### `filament_feed left` / `filament_feed right` — the feeder modules
+
+Two objects, one per motorised feeder box: **left** drives channels 0-1,
+**right** drives channels 2-3. Each is keyed by the extruder its channel feeds
+(`extruder0`, `extruder1` / `extruder2`, `extruder3` — note the numbered
+spelling here, unlike Klipper's bare `extruder` for tool 0 elsewhere):
+
+```json
+{"result": {"status": {"filament_feed left": {
+  "extruder0": {
+    "module_exist": true, "filament_detected": true, "disable_auto": false,
+    "channel_state": "load_finish", "channel_error": "ok",
+    "channel_error_state": "none", "channel_action_state": "load_finish"
+  }}}}}
+```
+
+| Field | Meaning as observed |
+|---|---|
+| `module_exist` | the feeder box is present on the machine |
+| `filament_detected` | the channel's filament sensor |
+| `channel_state` | `load_finish` when loaded, `wait_insert` when empty |
+| `channel_action_state` | `load_finish` when loaded, `unload_finish` when empty |
+| `channel_error` | `ok` in every observation, loaded or empty |
+| `disable_auto` | auto-feed disabled for this channel |
+
+Documented `channel_state` values that were **not** reachable read-only
+(`preload_*`, `load_prepare|homing|picking|feeding|heating|extruding|flushing`,
+`unload_prepare|fail`) are listed in the unverified file; the driver passes the
+string through verbatim rather than guessing at a normalisation it cannot test.
+
+#### `toolhead.extruder` — which toolhead is active
+
+`GET /printer/objects/query?toolhead` returns Klipper's full toolhead object;
+the field that matters here is `extruder`, the extruder currently attached to
+the toolhead: `"extruder2"` on the observed printer, `"extruder"` for tool 0
+(the bare name is Klipper's spelling of index 0), `"extruderN"` for N > 0.
+`homed_axes` is present on this object (`"xyz"`) even though `gcode_move` does
+not expose it — see §9.6.
+
+#### `filament_detect` — the raw RFID read, and why it is only a fallback
+
+`GET /printer/objects/query?filament_detect` returns `info[]`, one entry per
+channel, with the card contents: `VENDOR`, `MANUFACTURER`, `MAIN_TYPE`,
+`SUB_TYPE`, `ARGB_COLOR`, `ALPHA`, `COLOR_NUMS`, `MULTI_MODE`, `OFFICIAL`,
+`DIAMETER`, `LENGTH`, `WEIGHT`, `DRYING_TEMP`, `DRYING_TIME`,
+`HOTEND_MIN_TEMP`, `HOTEND_MAX_TEMP`, `BED_TYPE`, `BED_TEMP`,
+`FIRST_LAYER_TEMP`, `OTHER_LAYER_TEMP`, `SKU`, `MF_DATE`, `CARD_UID`,
+`CARD_TYPE`, `RSA_KEY_VERSION`, `VERSION`, `TRAY`, `RGB_1`…`RGB_5`.
+
+**On a printer with three loaded spools every entry read `NONE` /
+`4294967295` / `0`.** It is a raw card read, not the printer's working model of
+what is loaded, and it is not populated for spools the app has not been told
+about. The dashboard therefore uses it only as a fallback for channels
+`print_task_config` leaves as `NONE`. `LENGTH` and `WEIGHT` — the only possible
+source of a remaining-filament figure — were observed `0`, so the earlier note
+stands: **remaining filament length and weight are not reported.**
+
+#### Load/unload commands (documented, not exercised)
 
 ```
 FEED_AUTO MODULE=left CHANNEL=0 LOAD=1
 FEED_AUTO MODULE=left CHANNEL=0 UNLOAD=1 STAGE=prepare|doing|cancel
-GET /printer/objects/query?filament_feed     -> channel_state, channel_error
-GET /printer/objects/query?filament_detect   -> MAIN_TYPE, ARGB_COLOR, HOTEND_MIN/MAX_TEMP
 ```
 
-`channel_state`: `wait_insert → preload_prepare → preload_feeding → preload_finish`;
-`load_prepare → load_homing → load_picking → load_feeding → load_heating → load_extruding →
-load_flushing → load_finish`; `unload_prepare → unload_finish | unload_fail`.
-
-`channel_error`: `ok, no_filament, residual_filament, motor_speed, wheel_speed, timeout, move,
-move_home, move_switch, move_extrude, custom_gcode, heat`.
-
-Remaining filament length and weight are not reported.
+Display only: nothing in the dashboard sends these.
 
 ---
 
