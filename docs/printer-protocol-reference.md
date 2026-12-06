@@ -995,6 +995,90 @@ FEED_AUTO MODULE=left CHANNEL=0 UNLOAD=1 STAGE=prepare|doing|cancel
 
 Display only: nothing in the dashboard sends these.
 
+### 9.8 The cloud-pull "downloading" state is not reachable over HTTP
+
+While the U1 is fetching a print file from the Snapmaker cloud, Snapmaker's own software shows
+`downloading…(81%)`. The printer's **job** state has not moved during that window — `print_stats`
+is still `standby` — so a client reading state over HTTP sees `Operational` and renders **idle**:
+the machine looks inert while it is preparing a job.
+
+The state is real, and Moonraker does expose it. It is not exposed on any HTTP route, and HTTP is
+the only transport this dashboard has to the U1 (§1.3, §9.2).
+
+**Where the state lives.** `moonraker/components/snapmakercloud.py` in the upstream fork
+(`Snapmaker/u1-moonraker`) keeps it on the `PrintHandler` inside the `snapmakercloud` component:
+
+| Attribute | Type | Meaning |
+|---|---|---|
+| `download_state` | `str` | `"idle"` when nothing is being pulled, `"downloading"` for the whole pull |
+| `download_progress` | `int` | integer percent; `-1` before the first progress callback and again after the reset |
+| `download_file_name` | `str` | basename of the file being pulled |
+| `auto_start` | `bool` | whether the print is to start when the pull completes |
+
+**The two channels that carry it — neither is HTTP.**
+
+| Channel | Shape | Reachability from an HTTP-only client |
+|---|---|---|
+| `POST /server/files/get_status` | returns `{"state": …}`, plus `path` / `auto_start` / `percent` while downloading, or `"busy"` when a print is running or paused | **Not registered for HTTP.** Registered with `transports=(TransportType.all() & ~TransportType.HTTP)`, which leaves the WebSocket JSON-RPC, MQTT and internal transports. Verified live: **404 on `GET` and on `POST`, on port 80 and on 7125.** The same exclusion covers `/server/files/pull`, `/server/files/cancel_pull`, `/server/files/start_local_print`, `/server/files/start_cloud_print`, `/server/files/list_page` and `/server/files/thumbnails_base64`. |
+| `smcloud:file_pull_progress` | broadcast to WebSocket clients as the JSON-RPC notification `notify_file_pull_progress`, and published over MQTT to the `moonraker/notification` topic | **Push-only.** There is no request/response form, so a client that was not connected while the pull ran cannot ask what the state was — and the only queryable equivalent is the HTTP-excluded route above. |
+
+The notification payload, as built by `_on_download_progress()` (keys and types from the source;
+the values are illustrative):
+
+```jsonc
+{"jsonrpc": "2.0", "method": "notify_file_pull_progress",
+ "params": [{"state": "downloading", "percent": 81,
+             "auto_start": true, "path": "model.gcode.3mf"}]}
+```
+
+Progress events are throttled to at most one per second, with `0`, `50` and `100` exempt, so a long
+pull reports sparsely and the last frame a client normally sees is
+`{"state": "downloading", "percent": 100, …}`. Unlike `notify_status_update`, this notification is
+broadcast to every connected WebSocket client that is not flagged as needing authentication — no
+`printer.objects.subscribe` is required to receive it.
+
+**Negative evidence: no Klipper object carries it.** A live query of every non-macro object
+Moonraker knows about on a U1 (195 objects, Moonraker 1.5.2) returned **no field whose name or
+value contains `download`**. Specifically:
+
+- `print_stats.message` → `""`
+- `display_status.message` → `null`
+- `machine_state_manager` → `{"main_state": 1, "action_code": 0}`; neither enumeration has a
+  "downloading" member
+- `/api/printer` — the dashboard's primary telemetry route — derives `state.text` from
+  `print_stats.state` (`standby`→`Operational`, `printing`→`Printing`, `paused`→`Paused`,
+  `complete`→`Operational`; the Klippy connection state only adds `Offline` / `Error`) and builds
+  `flags` from that same string. A file pull never touches `print_stats`, so the OctoPrint-style
+  shim cannot report it even in principle.
+
+**Why the dashboard does not implement it.** Every path to the state costs more than "a little
+added complexity":
+
+1. The driver's socket never sends `identify` or `printer.objects.subscribe` (§9.3) and parses
+   frames as the flat `/api/printer` shape. A `notify_file_pull_progress` frame carries no `state`
+   object, so it decodes to an empty report and is dropped without an error — the badge would never
+   appear even if the socket were otherwise usable.
+2. That socket is not a durable channel anyway: its read deadline (10 s) is shorter than its ping
+   period (30 s), exactly the trap §9.3 warns about, so it only survives while the printer happens
+   to push something and a drop sends the driver back to REST polling. Consuming a push-only state
+   would mean a **second**, properly framed JSON-RPC connection kept alive on purpose.
+3. Subscribing is only the input side. New fields would be needed on the status model to carry
+   `download_state` / `download_progress` through to the card at all.
+4. The state has **no end**. `_reset_download_state()` sets `download_state` back to `"idle"` and
+   emits no notification. A client that latches on "downloading" is unstuck only when the print
+   starts — and never, when `auto_start` is false (a queued pull). Clearing it requires a heuristic,
+   i.e. inventing protocol behaviour the printer does not have.
+5. During research the socket handshake itself returned **HTTP 500**: `/server/info` reported
+   `websocket_count: 51` against `max_websocket_connections` (default 50) — *"Maximum Number of
+   Websocket Connections Reached"*. A U1 that has leaked its connection budget accepts no new
+   subscriber until it is restarted.
+
+So a correct implementation needs a second connection, JSON-RPC framing, new status fields, and a
+guess about when a state the printer never announces the end of is over. That is the evidence
+behind closing the "show DOWNLOADING instead of IDLE" request as not reasonably doable. The payload
+shape and lifecycle above are read from upstream source and were **not** captured on the wire — see
+[`printer-protocol-unverified.md`](printer-protocol-unverified.md).
+
 ---
 
 ## 10. Cross-printer capability matrix

@@ -339,3 +339,34 @@ both cases, so a genuinely white spool shows as colour-unknown.
 
 **Test:** seat a white official spool and check whether the app's own UI reports
 white, and what `filament_color` / `filament_color_rgba` say.
+
+### Has the cloud file-pull "downloading" state ever been observed on the wire?
+
+No. Everything in §9.8 of the reference document — the `snapmakercloud` component's
+`download_state` / `download_progress` / `download_file_name` / `auto_start` attributes, the
+`smcloud:file_pull_progress` event and the `notify_file_pull_progress` JSON-RPC frame it becomes,
+and the `transports = all & ~HTTP` exclusion on `/server/files/get_status` — is read from the
+upstream `Snapmaker/u1-moonraker` source, not captured from a live U1.
+
+The U1 was mid-print for the whole of the research sitting, so no cloud pull happened while
+anything was being watched. The one channel that carries the state was unavailable regardless: the
+`/websocket` handshake returned HTTP 500, because `/server/info` reported `websocket_count: 51`
+against the default 50-connection cap. No frame could be captured even in principle.
+
+Inferred, and therefore unconfirmed: the exact notification payload keys and types (`percent`,
+`path`, `auto_start`, and the `extra_info` blob the component attaches when the pull came from a
+cloud print request); the throttling behaviour (one event per second, `0`/`50`/`100` exempt);
+whether a `downloading` frame at `percent: 100` is reliably the last one before the print starts;
+and what a client is meant to do when a pull finishes without auto-start, since
+`_reset_download_state()` notifies nothing.
+
+**Why it matters:** the "not reachable over HTTP" conclusion rests on source that may not match the
+firmware actually running on this machine. If the transport exclusion is not in force on this
+build, or the firmware ships a Klipper object that mirrors the download state, a DOWNLOADING badge
+could be done cheaply after all — which is what the request wanted.
+
+**Test:** with the socket reachable again (a U1 reboot clears the leaked connections), connect to
+`/websocket`, then start a cloud pull from the Snapmaker app and record every frame received, in
+order, up to and including the last one before `print_stats.state` becomes `printing`. Confirm the
+method name, the payload keys, the percent sequence, and whether any frame announces the end of the
+pull.
